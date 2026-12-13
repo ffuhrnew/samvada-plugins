@@ -1,0 +1,8 @@
+{
+  "name": "ping",
+  "version": "0.1.0",
+  "api": 1,
+  "title": "Ping",
+  "description": "Example plugin: measures reachability of a destination.",
+  "permissions": ["rns.path"]
+}

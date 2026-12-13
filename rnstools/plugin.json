@@ -1,0 +1,8 @@
+{
+  "name": "rnstools",
+  "version": "0.1.0",
+  "api": 1,
+  "title": "RNS tools",
+  "description": "Reticulum diagnostics: interface status (rnstatus), paths (rnpath) and probe (rnprobe), with a built-in limit on probe traffic.",
+  "permissions": ["rns.path", "rns.interfaces", "rns.paths", "rns.probe", "rns.raw"]
+}
