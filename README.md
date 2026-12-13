@@ -4,7 +4,7 @@ Plugins for [samvada](https://github.com/ffuhrnew/samvada), the Reticulum/LXMF m
 
 | Folder | What it is |
 |---|---|
-| `rnstools/` | Diagnostics for the Reticulum instance inside samvada: interface status (`rnstatus`), path table (`rnpath`), probe (`rnprobe`). Pages: Status, Paths, Probe. |
+| `rnstools/` | Diagnostics for the Reticulum instance inside samvada: interface status (`rnstatus`), path table (`rnpath`), probe (`rnprobe`), and a console for `rnstatus` / `rnpath` command lines. Pages: Status, Paths, Probe, Console. |
 | `ping/` | The small example plugin shipped with the core (path check by destination hash), kept here unchanged as a reference. |
 | `systemd/hardening.conf` | Optional systemd drop-in that confines the service (read-only file system except its own folders, only the RNode device). |
 | `tests/` | Tests for `rnstools` (no radio hardware needed). |
@@ -36,7 +36,7 @@ curl -s -X POST -H "Authorization: Bearer $T" http://127.0.0.1:8000/api/v1/plugi
 SH
 ```
 
-Three entries appear in the app: Status, Paths, Probe. If the plugin does not show up,
+Four entries appear in the app: Status, Paths, Probe, Console. If the plugin does not show up,
 `GET /api/v1/plugins` lists the reason in its `errors` field.
 
 3. Check it without the app:
@@ -56,6 +56,11 @@ SH
 - **Paths**: path table, plus show / request / drop for one destination hash. A path request is sent at most every 10 s. The answer arrives as an announce.
 - **Probe**: sends a few small packets to the probe destination of a node and shows round-trip time, hops, RSSI and SNR.
   The target must be a transport node with `respond_to_probes = yes`; a plain LXMF address does not answer a probe.
+
+- **Console**: type `rnstatus -t`, `rnstatus -s traffic`, `rnstatus -j`, `rnpath -t -m 4`, `rnpath <hash>` or `rnpath -d <hash>`;
+  `help`, `rnstatus -?` and `rnpath -?` list the options. It is **not a shell**: the line is matched against this fixed
+  list of commands and answered from the running Reticulum instance. Nothing else is run, no Python, no programs.
+  Path requests from the console share the 10 s limit with the Paths page.
 
 Probe limits (to protect a shared LoRa channel): at most 3 packets per run, 1 to 64 bytes, 15 s between packets,
 60 s pause after a run, one run at a time. The values are at the top of `rnstools/plugin.py`.

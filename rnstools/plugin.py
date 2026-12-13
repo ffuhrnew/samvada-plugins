@@ -3,6 +3,7 @@
   Status  (rnstatus)  interfaces, traffic and, for radios, frequency, airtime, channel load and noise
   Paths   (rnpath)    the path table, look up, request or drop one path
   Probe   (rnprobe)   a few small probe packets with round-trip time; the old `ping` path check lives here too
+  Console             `rnstatus` and `rnpath` command lines (a fixed list of commands, no shell, no code)
 
 Design rules:
 - Everything is async and never blocks the core's event loop (plugin handlers run on it).
@@ -17,6 +18,7 @@ import importlib.util
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from samvada import ui
@@ -36,6 +38,8 @@ def _load_sibling(filename: str, module_name: str):
 _adapter = _load_sibling("rns_adapter.py", "samvada_plugin_rnstools_adapter")
 RnsAdapter, AdapterError = _adapter.RnsAdapter, _adapter.AdapterError
 parse_hash, ASPECT_RE, PROBE_ASPECT = _adapter.parse_hash, _adapter.ASPECT_RE, _adapter.PROBE_ASPECT
+
+_console = _load_sibling("console.py", "samvada_plugin_rnstools_console")
 
 plugin = Plugin("rnstools")
 
@@ -66,6 +70,8 @@ class _State:
     job: _Job | None = None
     last_run_end: float = -1e9
     last_path_request: float = -1e9
+    console_line: str = ""
+    console_lines: list[str] = []
 
 
 _state = _State()
@@ -221,6 +227,16 @@ def _paths_page(ctx, notice: str = "") -> ui.Page:
     return ui.Page("Paths", nodes, refresh_seconds=10)
 
 
+def _throttled_request(adapter: RnsAdapter, destination: bytes) -> str:
+    """Send a path request unless one went out a moment ago (shared by the Paths page and the Console)."""
+    wait = PATH_REQUEST_SPACING - (time.monotonic() - _state.last_path_request)
+    if wait > 0:
+        return f"A path request was sent a moment ago. Please wait {wait:.0f} s."
+    _state.last_path_request = time.monotonic()
+    adapter.request_path(destination)
+    return f"Path requested for {destination.hex()}. The answer arrives as an announce."
+
+
 @plugin.page("/paths", title="Paths", icon="route")
 async def paths_page(ctx):
     try:
@@ -235,13 +251,7 @@ async def paths_run(ctx, values):
         destination = parse_hash(values.get("hash"))
         adapter, op = _adapter_for(ctx), str(values.get("op") or "info")
         if op == "request":
-            wait = PATH_REQUEST_SPACING - (time.monotonic() - _state.last_path_request)
-            if wait > 0:
-                notice = f"A path request was sent a moment ago. Please wait {wait:.0f} s."
-            else:
-                _state.last_path_request = time.monotonic()
-                adapter.request_path(destination)
-                notice = f"Path requested for {destination.hex()}. The answer arrives as an announce."
+            notice = _throttled_request(adapter, destination)
         elif op == "drop":
             notice = (f"Dropped the path to {destination.hex()}." if adapter.drop_path(destination)
                       else f"There was no path to {destination.hex()}.")
@@ -434,6 +444,45 @@ async def api_check(ctx, request):
     except AdapterError:
         return 400, {"error": "invalid_hash"}
     return {"hash": h, "has_path": ctx.rns.has_path(h), "hops": ctx.rns.hops_to(h)}
+
+
+# -- Console page (rnstatus / rnpath command lines) -------------------------------------------------
+_FMT = SimpleNamespace(bytes=fmt_bytes, rate=fmt_rate, duration=fmt_duration, expires=fmt_expires,
+                       dbm=fmt_dbm, percent=fmt_percent)
+CONSOLE_EXAMPLE = "rnstatus -t"
+
+
+def _console_page(ctx) -> ui.Page:
+    nodes: list[ui.Node] = [
+        ui.Heading("Console"),
+        ui.Text("Type a command such as `rnstatus -t`, `rnstatus -s traffic`, `rnpath -t -m 4` or `rnpath <hash>`. "
+                "`help` lists the commands, `rnstatus -?` and `rnpath -?` the options. This is not a shell: only these "
+                "commands are understood, nothing else is run."),
+        ui.Form(action="console.run", submit="Run", fields=[
+            ui.Field("line", "Command", default=_state.console_line or CONSOLE_EXAMPLE)]),
+    ]
+    if _state.console_lines:
+        nodes += [ui.Divider(), ui.Text(f"$ {_state.console_line}"), ui.Bullets(list(_state.console_lines))]
+    return ui.Page("Console", nodes)
+
+
+@plugin.page("/console", title="Console", icon="terminal")
+async def console_page(ctx):
+    return _console_page(ctx)
+
+
+@plugin.action("console.run")
+async def console_run(ctx, values):
+    line = str(values.get("line") or "").strip()
+    _state.console_line = line[:_console.MAX_LINE]
+    try:
+        _state.console_lines = _console.execute(
+            line, adapter=_adapter_for(ctx), parse_hash=parse_hash, fmt=_FMT, request_path=_throttled_request)
+    except (_console.UsageError, AdapterError) as exc:
+        _state.console_lines = [exc.message if isinstance(exc, AdapterError) else str(exc)]
+    except SystemExit:                                  # argparse must never end the core process
+        _state.console_lines = ["The command line could not be read."]
+    return _console_page(ctx)
 
 
 @plugin.on_stop()

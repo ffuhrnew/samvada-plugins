@@ -202,7 +202,7 @@ def test_adapter_without_reticulum(world):
 def test_plugin_has_one_page_per_tool(world, tmp_path):
     app = start(tmp_path)
     assert [(s["path"], s["title"]) for s in app.host.sidebar()] == [("/", "Status"), ("/paths", "Paths"),
-                                                                     ("/probe", "Probe")]
+                                                                     ("/probe", "Probe"), ("/console", "Console")]
 
 
 def test_status_page(world, tmp_path):
@@ -378,3 +378,61 @@ def test_status_and_paths_routes(world, tmp_path):
     ctx, fn, params = app.host.find_route("rnstools", "GET", "/status")
     status, body = run(fn(ctx, SimpleNamespace(params=params, query={})))
     assert status == 503 and body["error"] == "no_instance"
+
+
+# -- console -----------------------------------------------------------------------------------------------
+def console(app, line: str) -> str:
+    out = run(app.host.run_action("rnstools", "console.run", {"line": line}))
+    items = [c for c in out["page"]["children"] if c["type"] == "bullets"]
+    return "\n".join(items[0]["items"]) if items else ""
+
+
+def test_console_rnstatus(world, tmp_path):
+    app = start(tmp_path)
+    text = console(app, "rnstatus -t")
+    assert "RNodeInterface[RNode XIAO ESP32S3]" in text and "869.4625 MHz" in text and "SF9 CR5" in text
+    assert "Down" in text and "Transport ID" in text and "1 h 2 min" in text
+    only_dp = console(app, "rnstatus DP")
+    assert "TCPClientInterface[DP]" in only_dp and "RNode" not in only_dp
+    assert "No interface matches 'zzz'" in console(app, "rnstatus zzz")
+    first = console(app, "rnstatus -s traffic").splitlines()[0]
+    assert "RNode" in first                               # largest traffic first
+    assert "TCPClient" in console(app, "rnstatus -s traffic -r").splitlines()[0]
+    assert '"interfaces"' in console(app, "rnstatus -j") and "bytes" not in console(app, "rnstatus -j")
+
+
+def test_console_rnpath(world, tmp_path):
+    app = start(tmp_path)
+    g = shorten(app)
+    table = console(app, "rnpath -t")
+    assert f"{PROBE_HASH} is 1 hop away via" in table and f"{PATH_HASH} is 3 hops away" in table
+    assert table.index(PROBE_HASH) < table.index(PATH_HASH) and "2 paths" in table
+    near = console(app, "rnpath -t -m 2")
+    assert PROBE_HASH in near and PATH_HASH not in near
+    assert f"{PATH_HASH} is 3 hops away" in console(app, f"rnpath {PATH_HASH}")
+    assert world.requested == []
+    text = console(app, "rnpath " + "f" * 32)
+    assert "no path known" in text and "Path requested" in text and world.requested == [bytes.fromhex("f" * 32)]
+    g["PATH_REQUEST_SPACING"] = 60.0                      # the console shares the limit with the Paths page
+    assert "Please wait" in console(app, "rnpath " + "a" * 32) and len(world.requested) == 1
+    assert "Dropped the path" in console(app, f"rnpath -d {PATH_HASH}") and bytes.fromhex(PATH_HASH) not in world.paths
+    assert "The path table is empty." in console(app, "rnpath -t -m 0")
+
+
+def test_console_help_and_refusals(world, tmp_path):
+    app = start(tmp_path)
+    assert "rnstatus [-a]" in console(app, "rnstatus -?") and "rnpath [-t]" in console(app, "rnpath --help")
+    assert "Commands" in console(app, "help") and "rnpath" in console(app, "")
+    for line in ("ls -l", "rm -rf /", "python -c 'print(1)'", "rnstatus; ls", "rnstatus -z", "rnstatus -s bogus",
+                 "rnpath not-a-hash", "rnpath -d xyz", "x" * 300, "rnstatus 'unterminated"):
+        text = console(app, line)
+        assert text and "RNodeInterface" not in text, line   # always a message, never output of another command
+    assert "Unknown command" in console(app, "ls -l") and "too long" in console(app, "x" * 300)
+    assert "not a valid destination hash" in console(app, "rnpath not-a-hash")
+    assert world.requested == []                            # nothing reached the radio
+
+
+def test_console_without_reticulum_shows_a_message(world, tmp_path):
+    world.running = False
+    app = start(tmp_path)
+    assert console(app, "rnstatus") and "RNodeInterface" not in console(app, "rnstatus")
