@@ -106,4 +106,7 @@ devices, not system calls or namespaces.
 
 ## License
 
-Not chosen yet.
+Apache-2.0, the same as samvada itself, see `LICENSE` and `NOTICE`. samvada builds on Reticulum and LXMF by Mark Qvist
+and shares the spirit of the Reticulum License (not for systems designed to harm people, not as AI/ML training data).
+We ask everyone who builds on these plugins to respect that; it is a request, not a condition of the Apache License.
+Reticulum itself stays under its own license.

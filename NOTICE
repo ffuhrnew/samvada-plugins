@@ -1,0 +1,12 @@
+samvada-plugins
+Copyright 2026 Friedrich (ffuhrnew) and the samvada contributors.
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This project builds on Reticulum and LXMF by Mark Qvist
+(https://github.com/markqvist/Reticulum). Reticulum is published under the
+Reticulum License, which asks that it is not used in systems designed to harm
+human beings and not used as training data for machine-learning systems.
+samvada does not include Reticulum code, but it works together with it and
+shares that spirit. We ask everyone who builds on this project to respect it.
+This is a request, not a condition of the Apache License above; Reticulum
+itself stays under its own license terms.
