@@ -4,7 +4,7 @@ Plugins for [samvada](https://github.com/ffuhrnew/samvada), the Reticulum/LXMF m
 
 | Folder | What it is |
 |---|---|
-| `rnstools/` | Diagnostics for the Reticulum instance inside samvada: interface status (`rnstatus`), path table (`rnpath`), probe (`rnprobe`), and a console for `rnstatus` / `rnpath` command lines. Pages: Status, Paths, Probe, Console. |
+| `rnstools/` | Diagnostics for the Reticulum instance inside samvada: interface status (`rnstatus`), path table (`rnpath`), probe (`rnprobe`), and a console for `rnstatus` / `rnpath` / `rnid` command lines. Pages: Status, Paths, Probe, Console. |
 | `ping/` | The small example plugin shipped with the core (path check by destination hash), kept here unchanged as a reference. |
 | `systemd/hardening.conf` | Optional systemd drop-in that confines the service (read-only file system except its own folders, only the RNode device). |
 | `tests/` | Tests for `rnstools` (no radio hardware needed). |
@@ -57,7 +57,7 @@ SH
 - **Probe**: sends a few small packets to the probe destination of a node and shows round-trip time, hops, RSSI and SNR.
   The target must be a transport node with `respond_to_probes = yes`; a plain LXMF address does not answer a probe.
 
-- **Console**: type `rnstatus -t`, `rnstatus -s traffic`, `rnstatus -j`, `rnpath -t -m 4`, `rnpath <hash>` or `rnpath -d <hash>`;
+- **Console**: type `rnstatus -t`, `rnstatus -s traffic`, `rnstatus -j`, `rnpath -t -m 4`, `rnpath <hash>`, `rnpath -d <hash>` or `rnid <hash>` (which identity is behind an address, read only);
   `help`, `rnstatus -?` and `rnpath -?` list the options. It is **not a shell**: the line is matched against this fixed
   list of commands and answered from the running Reticulum instance. Nothing else is run, no Python, no programs.
   Path requests from the console share the 10 s limit with the Paths page.

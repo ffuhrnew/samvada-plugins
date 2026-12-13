@@ -20,6 +20,7 @@ from samvada.testing import KNOWN_PEER, build_app, run
 PLUGIN_DIR = Path(__file__).resolve().parents[1]          # folder that contains rnstools/
 PROBE_HASH = "d" * 32
 PATH_HASH = "e" * 32
+IDENTITY_HASH = b"\x11" * 16            # the identity the fake Reticulum has learned for every known destination
 
 
 # -- a fake RNS module --------------------------------------------------------------------------------
@@ -75,7 +76,10 @@ def make_rns(world: World) -> SimpleNamespace:
 
     class Identity:
         @staticmethod
-        def recall(h): return object() if world.identity_known and h in world.known else None
+        def recall(h, from_identity_hash=False):
+            if from_identity_hash:                     # a lookup by identity hash (what `rnid` tries second)
+                return SimpleNamespace(hash=IDENTITY_HASH) if h == IDENTITY_HASH else None
+            return SimpleNamespace(hash=IDENTITY_HASH) if world.identity_known and h in world.known else None
 
     class Destination:
         OUT, SINGLE = 0x02, 0x00
@@ -382,16 +386,27 @@ def test_status_and_paths_routes(world, tmp_path):
 
 # -- console -----------------------------------------------------------------------------------------------
 def console(app, line: str) -> str:
+    """Run a command on the Console page and return everything it shows, one line per element.
+
+    Headings, key/value pairs ("Label: value") and plain lines are joined; the intro text and the echoed command
+    line are left out, so the tests only see the answer."""
     out = run(app.host.run_action("rnstools", "console.run", {"line": line}))
-    items = [c for c in out["page"]["children"] if c["type"] == "bullets"]
-    return "\n".join(items[0]["items"]) if items else ""
+    lines: list[str] = []
+    for node in out["page"]["children"]:
+        if node["type"] == "heading" and node["text"] != "Console":
+            lines.append(node["text"])
+        elif node["type"] == "keyvalue":
+            lines += [f"{i['key']}: {i['value']}" for i in node["items"]]
+        elif node["type"] == "bullets":
+            lines += node["items"]
+    return "\n".join(lines)
 
 
 def test_console_rnstatus(world, tmp_path):
     app = start(tmp_path)
     text = console(app, "rnstatus -t")
     assert "RNodeInterface[RNode XIAO ESP32S3]" in text and "869.4625 MHz" in text and "SF9 CR5" in text
-    assert "Down" in text and "Transport ID" in text and "1 h 2 min" in text
+    assert "Status: Down" in text and "Transport: on, id " + "0a" * 16 in text and "Uptime: 1 h 2 min" in text
     only_dp = console(app, "rnstatus DP")
     assert "TCPClientInterface[DP]" in only_dp and "RNode" not in only_dp
     assert "No interface matches 'zzz'" in console(app, "rnstatus zzz")
@@ -436,3 +451,30 @@ def test_console_without_reticulum_shows_a_message(world, tmp_path):
     world.running = False
     app = start(tmp_path)
     assert console(app, "rnstatus") and "RNodeInterface" not in console(app, "rnstatus")
+
+
+def test_console_totals_count_real_interfaces_only(world, tmp_path):
+    """Reticulum's own totals stay at 0 without transport; the console adds up the real interfaces and skips the
+    local shared-instance interface, whose bytes are the same bytes again."""
+    world.stats["interfaces"].append({"name": "Shared Instance[rns/default]", "short_name": "Reticulum",
+                                      "type": "LocalServerInterface", "status": True, "mode": 1, "bitrate": 1e9,
+                                      "rxb": 9999, "txb": 9999})
+    world.stats["rxb"] = world.stats["txb"] = 0
+    world.stats["transport_id"] = None                                   # transport off, the normal client case
+    app = start(tmp_path)
+    text = console(app, "rnstatus -t")
+    assert "Transport: off" in text
+    assert "Sent: 1.2 kB" in text and "Received: 2.5 kB" in text        # 1000 + 200 and 2000 + 500, no 9999
+    page = run(app.host.render_page("rnstools", "/"))
+    assert "2.5 kB / 1.2 kB" in texts(page)                              # the Status page agrees
+
+
+def test_console_rnid(world, tmp_path):
+    app = start(tmp_path)
+    known = console(app, f"rnid {PATH_HASH}")
+    assert "Is a: destination" in known and f"Identity hash: {IDENTITY_HASH.hex()}" in known
+    assert "Is a: identity" in console(app, f"rnid {IDENTITY_HASH.hex()}")
+    assert "no identity known" in console(app, "rnid " + "f" * 32)
+    assert '"known": true' in console(app, f"rnid -j {PATH_HASH}")
+    assert "rnid [-j] hash" in console(app, "rnid") and "Read only" in console(app, "rnid -?")
+    assert "not a valid destination hash" in console(app, "rnid zzz")

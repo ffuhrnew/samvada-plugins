@@ -70,8 +70,8 @@ class _State:
     job: _Job | None = None
     last_run_end: float = -1e9
     last_path_request: float = -1e9
-    console_line: str = ""
-    console_lines: list[str] = []
+    console_line: str = ""                  # the last command line typed on the Console page
+    console_answer: Any = None              # its Output (sections + lines), None until the first command
 
 
 _state = _State()
@@ -172,7 +172,7 @@ def _status_page(ctx) -> ui.Page:
         ui.Heading("Reticulum status"),
         ui.KeyValue([("Transport ID", stats["transport_id"] or "-"), ("Uptime", fmt_duration(stats["uptime"])),
                      ("Interfaces up", f"{online} of {len(interfaces)}"),
-                     ("Received / sent", f"{fmt_bytes(stats['rxb'])} / {fmt_bytes(stats['txb'])}"),
+                     ("Received / sent", f"{fmt_bytes(stats['total_rxb'])} / {fmt_bytes(stats['total_txb'])}"),
                      ("Current rate in / out", f"{fmt_rate(stats['rxs'])} / {fmt_rate(stats['txs'])}")]),
         ui.Table(["Interface", "Type", "State", "Mode", "Bitrate", "Received", "Sent", "Announces"], rows),
     ]
@@ -453,16 +453,24 @@ CONSOLE_EXAMPLE = "rnstatus -t"
 
 
 def _console_page(ctx) -> ui.Page:
+    """The input form, plus the answer to the last command (kept in memory only, gone after a restart)."""
     nodes: list[ui.Node] = [
         ui.Heading("Console"),
-        ui.Text("Type a command such as `rnstatus -t`, `rnstatus -s traffic`, `rnpath -t -m 4` or `rnpath <hash>`. "
-                "`help` lists the commands, `rnstatus -?` and `rnpath -?` the options. This is not a shell: only these "
-                "commands are understood, nothing else is run."),
+        ui.Text("Type a command such as `rnstatus -t`, `rnstatus -s traffic`, `rnpath -t -m 4`, `rnpath <hash>` or "
+                "`rnid <hash>`. `help` lists the commands, `rnstatus -?`, `rnpath -?` and `rnid -?` the options. "
+                "This is not a shell: only these commands are understood, nothing else is run."),
         ui.Form(action="console.run", submit="Run", fields=[
             ui.Field("line", "Command", default=_state.console_line or CONSOLE_EXAMPLE)]),
     ]
-    if _state.console_lines:
-        nodes += [ui.Divider(), ui.Text(f"$ {_state.console_line}"), ui.Bullets(list(_state.console_lines))]
+    answer = _state.console_answer
+    if answer is not None:
+        nodes += [ui.Divider(), ui.Text(f"$ {_state.console_line}")]
+        # Label/value blocks (an interface, an identity) read best as a heading with an aligned list; the
+        # plain lines (path table, JSON, help) go into one list below them.
+        for section in answer.sections:
+            nodes += [ui.Heading(section.title), ui.KeyValue(list(section.items))]
+        if answer.lines:
+            nodes.append(ui.Bullets(list(answer.lines)))
     return ui.Page("Console", nodes)
 
 
@@ -473,15 +481,19 @@ async def console_page(ctx):
 
 @plugin.action("console.run")
 async def console_run(ctx, values):
+    """Run one command line from the form and remember its answer for the page."""
     line = str(values.get("line") or "").strip()
     _state.console_line = line[:_console.MAX_LINE]
     try:
-        _state.console_lines = _console.execute(
+        _state.console_answer = _console.execute(
             line, adapter=_adapter_for(ctx), parse_hash=parse_hash, fmt=_FMT, request_path=_throttled_request)
     except (_console.UsageError, AdapterError) as exc:
-        _state.console_lines = [exc.message if isinstance(exc, AdapterError) else str(exc)]
-    except SystemExit:                                  # argparse must never end the core process
-        _state.console_lines = ["The command line could not be read."]
+        # A refused or failed command is an ordinary answer: show the message where the output would be.
+        message = exc.message if isinstance(exc, AdapterError) else str(exc)
+        _state.console_answer = _console.Output(lines=[message])
+    except SystemExit:
+        # argparse is configured never to exit, but if it ever did it must not end the core process.
+        _state.console_answer = _console.Output(lines=["The command line could not be read."])
     return _console_page(ctx)
 
 

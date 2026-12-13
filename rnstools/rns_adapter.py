@@ -18,6 +18,8 @@ from typing import Any, Callable
 
 HASH_RE = re.compile(r"[0-9a-f]{32}")
 ASPECT_RE = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+")
+# Interfaces that only connect local programs to the shared instance (see interface_stats for why they are skipped).
+LOCAL_INTERFACE_TYPES = ("LocalServerInterface", "LocalClientInterface")
 PROBE_ASPECT = "rnstransport.probe"          # what `rnprobe` uses by default
 PROBE_BASE_TIMEOUT = 12.0                     # seconds, the same base value rnprobe uses
 PROBE_MAX_TIMEOUT = 120.0                     # never wait longer than this for one probe
@@ -74,11 +76,17 @@ class RnsAdapter:
         if not raw:
             raise AdapterError("unavailable", "Reticulum returned no interface statistics")
         interfaces = [self._interface(i) for i in raw.get("interfaces", [])]
+        # Reticulum's own rxb/txb count only the traffic of the transport instance. An instance that does not
+        # forward traffic for others (transport off, the normal case for a client node) reports 0 there although its
+        # radio is busy. total_rxb/total_txb add up the real interfaces instead, so they match what each interface
+        # shows. The local shared-instance interfaces are skipped: their bytes are the same bytes again.
+        counted = [i for i in interfaces if i["type"] not in LOCAL_INTERFACE_TYPES]
         return {
             "transport_id": _hex(raw.get("transport_id")),
             "uptime": raw.get("transport_uptime"),
             "rxb": raw.get("rxb", 0), "txb": raw.get("txb", 0),
             "rxs": raw.get("rxs", 0), "txs": raw.get("txs", 0),
+            "total_rxb": sum(i["rxb"] or 0 for i in counted), "total_txb": sum(i["txb"] or 0 for i in counted),
             "interfaces": interfaces,
         }
 
@@ -132,6 +140,23 @@ class RnsAdapter:
     def request_path(self, destination: bytes) -> None:
         """Ask the network for a path (the answer arrives later as an announce)."""
         self.lib.Transport.request_path(destination)
+
+    def identity_info(self, destination: bytes) -> dict[str, Any]:
+        """Which identity stands behind a hash, like a read-only `rnid`.
+
+        The hash may be a destination hash (an LXMF address, a node hash) or an identity hash; both are tried.
+        Reticulum only knows an identity after it has heard an announce of it, so "unknown" is a normal answer.
+        Nothing is created, stored or sent here.
+        """
+        RNS = self.lib
+        identity = RNS.Identity.recall(destination)
+        kind = "destination"
+        if identity is None:
+            identity = RNS.Identity.recall(destination, from_identity_hash=True)
+            kind = "identity"
+        if identity is None:
+            return {"hash": destination.hex(), "known": False, "kind": None, "identity_hash": None}
+        return {"hash": destination.hex(), "known": True, "kind": kind, "identity_hash": _hex(identity.hash)}
 
     def drop_path(self, destination: bytes) -> bool:
         """Forget the stored path; True when there was one."""
