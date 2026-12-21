@@ -119,7 +119,7 @@ STALL_WINDOW_RTT = 15      # ... or this many RTTs, whichever is longer
 STALL_WINDOW_MAX = 240     # upper bound for the stall window
 RECEIVE_CEILING = 600      # absolute limit for one request, whatever happens
 FAST_MAX_BYTES = 300  # larger requests go as a Resource over several packets: longer timeout then
-PATH_MAX_AGE = 10 ** 9  # Refresh disabled (test); previously 1800     # seconds: an older path is refreshed before the first link attempt
+PATH_MAX_AGE = 10 ** 9  # seconds; effectively off: an existing path is used as it is, without a refresh request
 PATH_REFRESH_WAIT = 4   # Seconds to wait for the response to such a refresh
 
 
@@ -446,7 +446,7 @@ class ProvisionBackend:
                         self._log("kein Pfad zu %s (Versuch %d/%d)" % (destination.hash.hex(), attempt + 1, attempts), True)
                         continue
                 elif attempt > 0:
-                    pass  # Refresh disabled (test)
+                    pass  # no path refresh between link attempts (by design)
                 else:
                     age = self._path_age(destination.hash)
                     if age is not None and age > PATH_MAX_AGE:
@@ -704,8 +704,8 @@ class ProvisionBackend:
         except ProvisionError as exc:
             if exc.timeout:
                 raise ProvisionError(
-                    "Der Link steht, aber der Node beantwortet GetInfo nicht (%d Versuche). Er hängt vermutlich: "
-                    "einige Minuten warten, hilft das nicht, am Node Strom trennen. Ein Neustart über nodeadmin geht "
+                    "Der Link steht, aber der Node beantwortet GetInfo nicht (%d Versuche). Er ist vermutlich beschäftigt oder schlecht erreichbar: "
+                    "einige Minuten warten und dann erneut versuchen. Ein Neustart über nodeadmin geht "
                     "nur, solange er antwortet." % (FAST_RETRIES + 1),
                     timeout=True,
                 ) from exc
@@ -770,7 +770,7 @@ class ProvisionBackend:
     def _cache_path(self, dest):
         return os.path.join(self.cache_dir, dest + ".json")
 
-    SCHEMA_CHUNK = 10  # Initial size; every further round halves it. Previously 1:    # namespaces per GetSchema request: small responses are less likely to get lost on LoRa
+    SCHEMA_CHUNK = 10  # namespaces per GetSchema request in the first round; every further round halves it (small responses get lost less often on LoRa)
     SCHEMA_TRIES = 3    # attempts per chunk before it counts as missing in this round (only without window)
     SCHEMA_ROUNDS = 4   # rounds: from the second one on, only what is still missing is fetched
     SCHEMA_ROUND_PAUSE = 20.0  # seconds of pause between two rounds (the channel should recover)
