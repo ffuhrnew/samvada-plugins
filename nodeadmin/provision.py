@@ -561,10 +561,15 @@ class ProvisionBackend:
             elif now >= wait_until:
                 raise ProvisionError("Zeitüberschreitung – keine Antwort vom Node", timeout=True)
         if box.get("failed"):
+            try:
+                ident = self.nomad._load_identity(identity_name)
+                who = ident.hash.hex() if ident is not None else (identity_name or "(keine)")
+            except Exception:
+                who = identity_name or "(keine)"
             raise ProvisionError(
-                "Keine Antwort auf die Anfrage (Zeitüberschreitung oder Link verloren; passiert das bei jeder "
-                "Anfrage: steht die Identity '%s' in der Allow-Liste des Nodes?)"
-                % (identity_name or "(keine)"),
+                "Keine Antwort auf die Anfrage (Zeitüberschreitung oder Link verloren). Nur wenn schon die erste "
+                "Anfrage (GetInfo) nie beantwortet wird: steht die Identity %s in der Allow-Liste des Nodes?"
+                % who,
                 timeout=True,
             )
         response = box.get("response")
