@@ -1,22 +1,22 @@
 # Copied from bindu 0.1.3 (bindu/provision.py). Only change: the two helpers below replace the import from .nomad.
-"""Remote-Verwaltung von microReticulum-Nodes (Provisioning-Protokoll).
+"""Remote management of microReticulum nodes (provisioning protocol).
 
-Dasselbe Protokoll wie die RNode-Console der Firmware, aber direkt über einen
-RNS-Link zur Destination ``rnstransport.remote.management`` (Request-Pfad
-``/provision``) – ohne rnsapid/MeshChatX. Payload: MsgPack ``[op, seq, body]``.
+The same protocol as the RNode console of the firmware, but directly over an
+RNS link to the destination ``rnstransport.remote.management`` (request path
+``/provision``), without rnsapid/MeshChatX. Payload: MsgPack ``[op, seq, body]``.
 
-Der Node nimmt Anfragen nur von Identities in seiner Allow-Liste an; bindu
-meldet sich dafür mit einer seiner Identities (Link ``identify``).
+The node only accepts requests from identities on its allow list; bindu
+logs in with one of its identities for this (link ``identify``).
 
-Änderung gegenüber 0.3.11: schnelle Wiederholung auf LoRa. Kleine Anfragen (GetInfo, GetCapabilities)
-warten nur FAST_TIMEOUT Sekunden und werden bis zu FAST_RETRIES-mal auf demselben
-Link wiederholt (vorher erneutes Identify). Der Link wird erst nach dem letzten
-Fehlversuch abgebaut. Link-Aufbau: kürzere Versuche, mehr Versuche.
+Change compared to 0.3.11: fast retries on LoRa. Small requests (GetInfo, GetCapabilities)
+only wait FAST_TIMEOUT seconds and are repeated up to FAST_RETRIES times on the same
+link (with a new identify before). The link is only torn down after the last
+failed attempt. Link setup: shorter attempts, more attempts.
 
-Änderung 0.3.14: Protokollzeilen auch in die Logdatei; Verbindungstest (nur GetInfo); GetSchema nur noch
-nach Bestätigung (ein Node ohne Cache bekommt es nicht automatisch); Schema von einem gleichartigen Node
-übernehmen; Anzeige des Cache-Zustands; veraltete Pfade werden vor dem Link-Aufbau aufgefrischt;
-mgmt_nodes.json wird gebündelt geschrieben.
+Change 0.3.14: log lines also go to the log file; connection test (GetInfo only); GetSchema only
+after confirmation (a node without cache does not get it automatically); take over the schema of a node
+of the same kind; display of the cache state; outdated paths are refreshed before link setup;
+mgmt_nodes.json is written in batches.
 """
 
 import collections
@@ -31,14 +31,14 @@ import threading
 import time
 
 class NomadError(Exception):
-    """Fehler mit Klartext für die Oberfläche."""
+    """Error with a plain text message for the user interface."""
 
 
 class DeferredWriter:
-    """Fasst häufige Schreibwünsche zusammen: höchstens ein Schreibvorgang je `delay` Sekunden.
+    """Bundles frequent write requests: at most one write per `delay` seconds.
 
-    Announces treffen oft im Sekundentakt ein; jedes Mal die ganze JSON-Datei neu zu schreiben
-    belastet SD-Karten (Raspberry Pi). ``flush()`` schreibt sofort (beim Beenden).
+    Announces often arrive every second; rewriting the whole JSON file each time
+    wears out SD cards (Raspberry Pi). ``flush()`` writes at once (on exit).
     """
 
     def __init__(self, write, delay=30.0):
@@ -86,7 +86,7 @@ ERR_NAMES = {
     0: "Ok", 1: "BadRequest", 2: "UnknownOp", 3: "UnknownNs", 4: "UnknownField", 5: "InvalidValue",
     6: "Constraint", 7: "ReadOnly", 8: "StorageError", 9: "NotInitialized", 99: "Internal",
 }
-# Schlüssel in Anfragen/Antworten
+# Keys in requests/responses
 FK = {"id": 1, "name": 2, "type": 3, "flags": 4, "min_i": 5, "max_i": 6, "min_f": 7, "max_f": 8,
       "max_len": 9, "enum_values": 10, "enum_labels": 11, "default": 12, "element_size": 13, "max_count": 14}
 IK_FIRMWARE, IK_SCHEMA_VERSION, IK_NEEDS_REBOOT, IK_SCHEMA_HASH = 1, 2, 3, 4
@@ -97,20 +97,20 @@ SK_APPLIED, SK_DRAFT_REBOOT, SK_FIELD_ERRORS = 1, 2, 3
 CK_APPLIED, CK_NEEDS_REBOOT = 1, 2
 EK_CODE, EK_MESSAGE, EK_NS, EK_FIELD = 1, 2, 3, 4
 WK_COMPRESSED = 101
-WK_REQ_COMPRESS = 100  # Anfrage-Schluessel: Node soll die Antwort mit heatshrink komprimieren
+WK_REQ_COMPRESS = 100  # Request key: the node should compress the response with heatshrink
 COMPRESSIBLE_OPS = (OP["GetSchema"], OP["GetCapabilities"], OP["GetState"])
-NAME_NS, NAME_FIELD = 100, 5  # GetState: ns 100 (RNode General Config), Feld 5 = Name des Nodes
-MAX_NODES = 500  # Einträge in mgmt_nodes.json; zuerst fliegen aufgeschnappte Hashes raus, benannte Einträge bleiben
-IDLE_TIMEOUT = 120  # Sekunden ohne Anfrage, danach wird der Management-Link abgebaut (spart Heap und Airtime am Node)
+NAME_NS, NAME_FIELD = 100, 5  # GetState: ns 100 (RNode General Config), field 5 = name of the node
+MAX_NODES = 500  # Entries in mgmt_nodes.json; overheard hashes are dropped first, named entries stay
+IDLE_TIMEOUT = 120  # Seconds without a request after which the management link is torn down (saves heap and airtime on the node)
 
-# Kleine Anfragen: Antwort passt in ein Paket. Kommt sie nach ~4 RTT nicht, ist das Paket verloren -> neu senden.
-FAST_TIMEOUT = 15      # Sekunden je Versuch
-FAST_RETRIES = 3       # Wiederholungen auf demselben Link (insgesamt 4 Versuche)
-LINK_TRY_TIMEOUT = 15  # Sekunden je Link-Aufbau-Versuch
+# Small requests: the response fits in one packet. If it is not there after ~4 RTT, the packet is lost -> resend.
+FAST_TIMEOUT = 15      # seconds per attempt
+FAST_RETRIES = 3       # retries on the same link (4 attempts in total)
+LINK_TRY_TIMEOUT = 15  # seconds per link setup attempt
 LINK_ATTEMPTS = 3
-PATH_WAIT = 25         # Sekunden auf eine Pfadantwort warten, bevor ein Link-Versuch gestartet wird
-# SetState schreibt nur in den Entwurf und Discard verwirft ihn: beides ist wiederholbar, ohne Schaden anzurichten.
-# Commit, Reboot und FactoryReset bleiben ohne automatische Wiederholung.
+PATH_WAIT = 25         # Seconds to wait for a path response before a link attempt is started
+# SetState only writes to the draft and Discard drops it: both can be repeated without doing any harm.
+# Commit, Reboot and FactoryReset are never repeated automatically.
 # GetCapabilities is deliberately NOT here: its answer is a multi-packet Resource transfer and needs the long wait.
 FAST_OPS = (OP["GetInfo"], OP["SetState"], OP["Discard"])
 # While an answer is arriving as a Resource, the request timeout is replaced by a stall limit: the wait ends only
@@ -120,19 +120,19 @@ STALL_WINDOW_MIN = 90      # seconds without progress before a running transfer 
 STALL_WINDOW_RTT = 15      # ... or this many RTTs, whichever is longer
 STALL_WINDOW_MAX = 240     # upper bound for the stall window
 RECEIVE_CEILING = 600      # absolute limit for one request, whatever happens
-FAST_MAX_BYTES = 300  # größere Anfragen gehen als Resource über mehrere Pakete: dann längeres Zeitlimit
-PATH_MAX_AGE = 10 ** 9  # Auffrischung abgeschaltet (Test); vorher 1800     # Sekunden: ein älterer Pfad wird vor dem ersten Link-Versuch aufgefrischt
-PATH_REFRESH_WAIT = 4   # Sekunden auf die Antwort einer solchen Auffrischung warten
+FAST_MAX_BYTES = 300  # larger requests go as a Resource over several packets: longer timeout then
+PATH_MAX_AGE = 10 ** 9  # Refresh disabled (test); previously 1800     # seconds: an older path is refreshed before the first link attempt
+PATH_REFRESH_WAIT = 4   # Seconds to wait for the response to such a refresh
 
 
-HS_WINDOW_BITS = 9      # muss zur Firmware passen (heatshrink_config.h)
+HS_WINDOW_BITS = 9      # must match the firmware (heatshrink_config.h)
 HS_LOOKAHEAD_BITS = 4
 
 
 def heatshrink_decode(data, window_bits=HS_WINDOW_BITS, lookahead_bits=HS_LOOKAHEAD_BITS):
-    """Heatshrink-Dekoder in reinem Python (die Antwort kommt als {101: Bytes}, wenn ReqCompress gesetzt war)."""
+    """Heatshrink decoder in pure Python (the response arrives as {101: bytes} when ReqCompress was set)."""
     window = 1 << window_bits
-    out = bytearray(window)  # heatshrink beginnt mit einem Fenster aus Nullen
+    out = bytearray(window)  # heatshrink starts with a window of zeros
     total, pos = len(data) * 8, 0
 
     def take(n):
@@ -149,16 +149,16 @@ def heatshrink_decode(data, window_bits=HS_WINDOW_BITS, lookahead_bits=HS_LOOKAH
         tag = take(1)
         if tag is None:
             break
-        if tag:  # 1 = Literal: ein Byte
+        if tag:  # 1 = literal: one byte
             b = take(8)
             if b is None:
                 break
             out.append(b)
-        else:  # 0 = Rueckverweis: Abstand-1 und Laenge-1
+        else:  # 0 = back reference: distance-1 and length-1
             idx = take(window_bits)
             cnt = take(lookahead_bits) if idx is not None else None
             if cnt is None:
-                break  # Fuellbits am Ende
+                break  # padding bits at the end
             off = idx + 1
             for _ in range(cnt + 1):
                 out.append(out[-off])
@@ -169,18 +169,18 @@ class ProvisionError(NomadError):
     def __init__(self, message, code=None, timeout=False):
         super().__init__(message)
         self.code = code
-        self.timeout = timeout  # True: der Node hat gar nicht geantwortet (Paketverlust möglich), Wiederholung sinnvoll
+        self.timeout = timeout  # True: the node did not answer at all (packet loss possible), retrying makes sense
 
 
 class SchemaMissing(ProvisionError):
-    """Für den Node ist kein (vollständiges) Schema gespeichert; Holen über Funk braucht eine Bestätigung."""
+    """No (complete) schema is stored for the node; fetching it over radio needs a confirmation."""
 
     def __init__(self, message, donors=None):
         super().__init__(message)
         self.donors = donors or []
 
 
-# ---------- Wert-Umwandlung (Wire <-> JSON) ----------
+# ---------- value conversion (wire <-> JSON) ----------
 
 def to_wire(ftype, value):
     t = FT_NAMES.get(ftype, "none")
@@ -221,7 +221,7 @@ def _ns_map(m):
 
 class ProvisionBackend:
     def __init__(self, nomad, wire=None):
-        """``wire(dest_hex, identity_name, data, timeout)`` -> bytes; nur für Tests ersetzbar."""
+        """``wire(dest_hex, identity_name, data, timeout)`` -> bytes; only replaceable for tests."""
         self.nomad = nomad
         self.RNS = nomad.RNS
         self._wire = wire or self._wire_link
@@ -231,10 +231,10 @@ class ProvisionBackend:
         self._link_locks = {}
         self._call_locks = {}
         self._last_used = {}
-        self._flat = {}  # dest -> True: der Node nutzt das flache Format {ns: {feld: wert}} (ältere Firmware)
+        self._flat = {}  # dest -> True: the node uses the flat format {ns: {field: value}} (older firmware)
         self._stop = threading.Event()
-        self._nocompress = set()  # Nodes, die ReqCompress ablehnen
-        self._events = collections.deque(maxlen=500)  # Protokoll für die Web-Oberfläche
+        self._nocompress = set()  # nodes that reject ReqCompress
+        self._events = collections.deque(maxlen=500)  # log for the web interface
         self._ev_id = 0
         self.cache_dir = os.path.join(nomad.data_dir, "node_cache")
         self.nodes_file = os.path.join(nomad.data_dir, "mgmt_nodes.json")
@@ -242,12 +242,12 @@ class ProvisionBackend:
         self._nodes = self._load_json(self.nodes_file, {})
         self._trim_nodes()
         self._nodes_writer = DeferredWriter(self._write_nodes, 30.0)
-        self._schema_state = {}  # dest -> {"stale": Anzahl, "at": Zeit}: Ergebnis des letzten schema()-Laufs
+        self._schema_state = {}  # dest -> {"stale": count, "at": time}: result of the last schema() run
         if wire is None:
             self.RNS.Transport.register_announce_handler(_MgmtAnnounces(self))
             threading.Thread(target=self._reap_loop, name="bindu-mgmt-reaper", daemon=True).start()
 
-    # ---------- Hilfen ----------
+    # ---------- helpers ----------
 
     @staticmethod
     def _load_json(path, default):
@@ -266,8 +266,8 @@ class ProvisionBackend:
         return dest
 
     def _trim_nodes(self):
-        """Begrenzt die Liste auf MAX_NODES. Reihenfolge des Entfernens: nur aufgeschnappte Hashes (nie verbunden, ohne
-        Namen), dann Nodes mit selbst gemeldetem Namen, jeweils die ältesten zuerst. Eigene Namen (rename) bleiben immer."""
+        """Limits the list to MAX_NODES. Order of removal: overheard hashes only (never connected, without
+        name), then nodes with a self-reported name, oldest first in each case. Own names (rename) always stay."""
         with self._lock:
             over = len(self._nodes) - MAX_NODES
             if over <= 0:
@@ -279,7 +279,7 @@ class ProvisionBackend:
 
             for h, v in sorted(self._nodes.items(), key=rank)[:over]:
                 if v.get("name"):
-                    break  # alles Weitere sind eigene Namen
+                    break  # everything else is our own names
                 del self._nodes[h]
 
     def _write_nodes(self):
@@ -304,8 +304,8 @@ class ProvisionBackend:
             nodes = [{"hash": h, "name": v.get("name", ""), "last": v.get("last", 0), "_dev": v.get("device_name", "")}
                      for h, v in self._nodes.items()]
         derived = self._derived({n["hash"] for n in nodes})
-        # Anzeigename: eigener Name > Name, den der Node selbst meldet (GetState ns 100, Feld 5)
-        # > Name des NomadNet-Nodes mit derselben Identity
+        # Display name: own name > name the node reports itself (GetState ns 100, field 5)
+        # > name of the NomadNet node with the same identity
         auto = {d["mgmt"]: d["name"] for d in derived if d["name"]}
         for n in nodes:
             dev = n.pop("_dev")
@@ -315,13 +315,13 @@ class ProvisionBackend:
                 n["name"], n["auto"], n["src"] = dev, True, "node"
             elif auto.get(n["hash"]):
                 n["name"], n["auto"], n["src"] = auto[n["hash"]], True, "nomad"
-        # Einträge ohne Namen sind nur aufgeschnappte Hashes, nie verbunden: nicht in die Liste
+        # Entries without a name are only overheard hashes, never connected: not in the list
         nodes = [n for n in nodes if n.get("name")]
         nodes.sort(key=lambda n: n["last"], reverse=True)
         return {"nodes": nodes, "derived": derived}
 
     def _derived(self, announced):
-        """Management-Adressen, die sich aus bekannten NomadNet-Nodes (gleiche Node-Identity) ableiten lassen."""
+        """Management addresses that can be derived from known NomadNet nodes (same node identity)."""
         RNS = self.RNS
         out = []
         lock = getattr(self.nomad, "_lock", None) or threading.Lock()
@@ -355,7 +355,7 @@ class ProvisionBackend:
         return {}
 
     def _learn_name(self, dest, values):
-        """Merkt sich den Namen, den der Node selbst meldet (GetState ns 100, Feld 5), als Anzeigenamen."""
+        """Remembers the name the node reports itself (GetState ns 100, field 5) as display name."""
         name = (values.get(NAME_NS) or {}).get(NAME_FIELD)
         if not isinstance(name, str) or not name.strip():
             return
@@ -369,7 +369,7 @@ class ProvisionBackend:
         self._trim_nodes()
         self._nodes_writer.mark()
 
-    # ---------- Link ----------
+    # ---------- link ----------
 
     def _resolve_destination(self, dest, timeout):
         RNS = self.RNS
@@ -383,10 +383,10 @@ class ProvisionBackend:
                     time.sleep(0.1)
             ident = RNS.Identity.recall(h)
         if ident is not None:
-            # Entweder ist h die Management-Destination selbst, oder irgendeine andere Destination
-            # derselben Node-Identity (z. B. die NomadNet-Adresse) – dann wird die Management-Adresse abgeleitet.
+            # Either h is the management destination itself, or any other destination
+            # of the same node identity (e.g. the NomadNet address), then the management address is derived from it.
             return RNS.Destination(ident, RNS.Destination.OUT, RNS.Destination.SINGLE, *NS_ASPECTS)
-        # Vielleicht wurde der Identity-Hash statt des Destination-Hashs angegeben
+        # Maybe the identity hash was given instead of the destination hash
         ident = RNS.Identity.recall(h, from_identity_hash=True)
         if ident is not None:
             return RNS.Destination(ident, RNS.Destination.OUT, RNS.Destination.SINGLE, *NS_ASPECTS)
@@ -396,7 +396,7 @@ class ProvisionBackend:
         )
 
     def _path_age(self, h):
-        """Alter des Pfadeintrags in Sekunden, None wenn unbekannt."""
+        """Age of the path entry in seconds, None if unknown."""
         try:
             entry = self.RNS.Transport.path_table.get(h)
             if entry:
@@ -406,7 +406,7 @@ class ProvisionBackend:
         return None
 
     def _refresh_path(self, h, why):
-        """Fragt den Pfad erneut an, auch wenn Reticulum noch einen Eintrag hat (der kann veraltet sein)."""
+        """Requests the path again, even if Reticulum still has an entry (which may be outdated)."""
         before = self._path_age(h)
         try:
             self.RNS.Transport.request_path(h)
@@ -418,7 +418,7 @@ class ProvisionBackend:
         while time.time() < end:
             age = self._path_age(h)
             if before is not None and age is not None and age < before - 0.5:
-                break  # neue Pfadantwort ist eingetroffen
+                break  # a new path response has arrived
             time.sleep(0.1)
 
     def _get_link(self, dest, identity_name, timeout):
@@ -436,8 +436,8 @@ class ProvisionBackend:
             link = None
             attempts = LINK_ATTEMPTS
             for attempt in range(attempts):
-                # Ein Link, der nie aktiv wurde, lässt Reticulum den Pfad zum Ziel verwerfen (Transport.expire_path).
-                # Darum nie vor Ablauf der eigenen Aufbau-Frist abbrechen und vor jedem Versuch den Pfad sichern.
+                # A link that never became active makes Reticulum drop the path to the destination (Transport.expire_path).
+                # So never abort before our own setup deadline, and make sure of the path before every attempt.
                 if not RNS.Transport.has_path(destination.hash):
                     self._log("Pfad zu %s fehlt – Pfadanfrage (bis %d s)" % (destination.hash.hex()[:8], min(timeout, PATH_WAIT)))
                     RNS.Transport.request_path(destination.hash)
@@ -448,7 +448,7 @@ class ProvisionBackend:
                         self._log("kein Pfad zu %s (Versuch %d/%d)" % (destination.hash.hex(), attempt + 1, attempts), True)
                         continue
                 elif attempt > 0:
-                    pass  # Auffrischung abgeschaltet (Test)
+                    pass  # Refresh disabled (test)
                 else:
                     age = self._path_age(destination.hash)
                     if age is not None and age > PATH_MAX_AGE:
@@ -484,7 +484,7 @@ class ProvisionBackend:
                        hops if hops != RNS.Transport.PATHFINDER_M else "?"))
             if identity is not None:
                 link.identify(identity)
-                # Identify und Request sind getrennte Funkpakete; der Node soll die Identity vor der Anfrage kennen
+                # Identify and request are separate radio packets; the node should know the identity before the request
                 time.sleep(self._identify_pause(link))
             self._links[key] = link
             self._touch(key)
@@ -495,12 +495,12 @@ class ProvisionBackend:
         return min(6.0, max(1.5, (link.rtt or 1.0) * 1.5))
 
     def _reidentify(self, dest, identity_name):
-        """Sendet das Identify auf dem bestehenden Link erneut (einzelnes Paket, kann verloren gegangen sein)."""
+        """Sends the identify again on the existing link (single packet, may have been lost)."""
         key = (dest, identity_name or "")
         with self._lock:
             link = self._links.get(key)
         if link is None or link.status != self.RNS.Link.ACTIVE:
-            return  # kein Link mehr: der nächste Versuch baut einen neuen auf und identifiziert sich dabei
+            return  # no link any more: the next attempt builds a new one and identifies while doing so
         try:
             identity = self.nomad._load_identity(identity_name)
             if identity is not None:
@@ -521,7 +521,7 @@ class ProvisionBackend:
 
     def _wire_link(self, dest, identity_name, data, timeout):
         link = self._get_link(dest, identity_name, 60)
-        if link.rtt:  # eine Antwort braucht mindestens eine RTT; bei 9 s RTT sind 15 s zu knapp
+        if link.rtt:  # a response needs at least one RTT; with an RTT of 9 s, 15 s is too short
             timeout = max(timeout, min(90, link.rtt * 4))
         done = threading.Event()
         box = {}
@@ -572,7 +572,7 @@ class ProvisionBackend:
         response = box.get("response")
         if isinstance(response, (bytes, bytearray)):
             return bytes(response)
-        if isinstance(response, (list, tuple)):  # Firmware liefert die Antwort schon entpackt
+        if isinstance(response, (list, tuple)):  # the firmware already delivers the response unpacked
             return list(response)
         raise ProvisionError("Unerwartete Antwort vom Node (Typ %s: %.80r)" % (type(response).__name__, response))
 
@@ -588,17 +588,17 @@ class ProvisionBackend:
             pass
 
     def events(self, since=0):
-        """Protokollzeilen mit id > since (für die Oberfläche)."""
+        """Log lines with id > since (for the user interface)."""
         with self._lock:
             ev = [e for e in self._events if e["id"] > since]
             last = self._ev_id
         return {"events": ev, "last": last}
 
-    # ---------- Protokoll ----------
+    # ---------- protocol ----------
 
     def call(self, dest, identity_name, op, payload=None, timeout=60, parallel=False, compress=False):
-        """``parallel=True``: nur für die Schema-Abfrage mit Fenster. Der Aufrufer hält dann selbst die Sperre des Nodes,
-        und ein Zeitlimit baut den Link nicht ab (andere Anfragen laufen noch auf ihm)."""
+        """``parallel=True``: only for the schema query with window. The caller then holds the node's lock itself,
+        and a timeout does not tear down the link (other requests are still running on it)."""
         from RNS.vendor import umsgpack
 
         dest = self._check(dest)
@@ -611,8 +611,8 @@ class ProvisionBackend:
             payload = dict(payload or {})
             payload[WK_REQ_COMPRESS] = True
         env = [op, seq] if payload is None else [op, seq, payload]
-        # Die Firmware erwartet im Request die MsgPack-Struktur selbst (nicht deren Bytes als bin) und
-        # antwortet ebenso als Struktur – RNS packt die Struktur beim Senden selbst ein.
+        # The firmware expects the MsgPack structure itself in the request (not its bytes as bin) and
+        # also answers with a structure; RNS packs the structure itself when sending.
         data = env
         size = len(umsgpack.packb(env))
         with self._lock:
@@ -620,14 +620,14 @@ class ProvisionBackend:
         opname = OP_NAMES.get(op, op)
         self._log("Anfrage %s (op=%s seq=%s, %d Bytes) an %s" % (opname, op, seq, size, dest[:8]))
         if op in FAST_OPS:
-            # Kleine Anfrage/Antwort = Einzelpakete ohne Reticulum-Wiederholung: kurz warten, schnell neu senden
+            # Small request/response = single packets without Reticulum retries: wait briefly, resend quickly
             timeout = min(timeout, FAST_TIMEOUT if size <= FAST_MAX_BYTES else 4 * FAST_TIMEOUT)
             retries = FAST_RETRIES
         elif op in (OP["GetState"], OP["GetCapabilities"]):  # both answers can be Resource transfers
-            retries = 1  # Antwort kann ein Resource-Transfer sein (lange Wartezeit sinnvoll), eine Wiederholung genügt
+            retries = 1  # The response can be a Resource transfer (a long wait makes sense), one retry is enough
         else:
-            retries = 0  # schreibende Operationen nie automatisch wiederholen
-        with (contextlib.nullcontext() if parallel else call_lock):  # pro Node eine Anfrage zur Zeit (LoRa!)
+            retries = 0  # never repeat writing operations automatically
+        with (contextlib.nullcontext() if parallel else call_lock):  # one request at a time per node (LoRa!)
             attempt = 0
             try:
                 while True:
@@ -639,7 +639,7 @@ class ProvisionBackend:
                             attempt += 1
                             self._log("%s seq=%s: keine Antwort nach %s s – Versuch %d von %d (gleicher Link)"
                                       % (opname, seq, timeout, attempt + 1, retries + 1), True)
-                            if attempt >= 2 and not parallel:  # zwei stumme Versuche: frischer Link
+                            if attempt >= 2 and not parallel:  # two silent attempts: fresh link
                                 self._log("%s seq=%s: Link wird neu aufgebaut" % (opname, seq))
                                 self._drop_link(dest, identity_name)
                             else:
@@ -650,7 +650,7 @@ class ProvisionBackend:
                         else:
                             self._log("%s seq=%s fehlgeschlagen: %s" % (opname, seq, exc), True)
                         if exc.timeout and not parallel:
-                            # erst nach dem letzten Fehlversuch: Link verwerfen, der nächste Aufruf baut ihn neu auf
+                            # only after the last failed attempt: drop the link, the next call builds a new one
                             self._drop_link(dest, identity_name)
                         raise
                     except Exception as exc:
@@ -672,7 +672,7 @@ class ProvisionBackend:
         rop, rseq = int(resp[0]), int(resp[1])
         body = resp[2] if len(resp) > 2 else None
         if rseq != seq:
-            # RNS ordnet Antworten über die Request-ID zu und pro Node läuft nur eine Anfrage – nur protokollieren
+            # RNS matches responses by request ID and only one request runs per node, so just log it
             self._log("Sequenznummer weicht ab: gesendet %s, Antwort %s (op %s)" % (seq, rseq, rop))
         if isinstance(body, dict) and set(body) == {WK_COMPRESSED}:
             blob = body[WK_COMPRESSED]
@@ -698,7 +698,7 @@ class ProvisionBackend:
             raise ProvisionError(text, code)
         return body
 
-    # ---------- Operationen ----------
+    # ---------- operations ----------
 
     def info(self, dest, identity):
         try:
@@ -720,7 +720,7 @@ class ProvisionBackend:
         }
 
     def capabilities(self, dest, identity):
-        """Namespaces des Nodes. Neuere Firmware liefert Karten (id, name, Hash), ältere nur eine Liste von IDs."""
+        """Namespaces of the node. Newer firmware delivers maps (id, name, hash), older only a list of IDs."""
         body = self.call(dest, identity, OP["GetCapabilities"], timeout=90, compress=True) or []
         out = []
         for e in body:
@@ -772,14 +772,14 @@ class ProvisionBackend:
     def _cache_path(self, dest):
         return os.path.join(self.cache_dir, dest + ".json")
 
-    SCHEMA_CHUNK = 10  # Startgroesse; jeder weitere Durchgang halbiert sie. Frueher 1:    # Namespaces je GetSchema-Anfrage: kleine Antworten gehen auf LoRa eher unverloren durch
-    SCHEMA_TRIES = 3    # Versuche je Portion, bevor sie in diesem Durchgang als fehlend gilt (nur ohne Fenster)
-    SCHEMA_ROUNDS = 4   # Durchgänge: ab dem zweiten wird nur noch geholt, was noch fehlt
-    SCHEMA_ROUND_PAUSE = 20.0  # Sekunden Pause zwischen zwei Durchgängen (der Kanal soll sich erholen)
-    SCHEMA_PAUSE = 3.0  # Sekunden Pause zwischen zwei Portionen
-    SCHEMA_WAIT = 30    # Sekunden Wartezeit je Einzelanfrage: eine einzelne Namespace-Antwort ist klein
-    SCHEMA_DEADLINE = 600  # Sekunden Obergrenze je Node: ein nicht erreichbarer Node blockiert nicht länger
-    SCHEMA_WINDOW = 1   # gleichzeitig offene Anfragen; 1 = nacheinander (Standard), mehr nur ausdrücklich angefordert
+    SCHEMA_CHUNK = 10  # Initial size; every further round halves it. Previously 1:    # namespaces per GetSchema request: small responses are less likely to get lost on LoRa
+    SCHEMA_TRIES = 3    # attempts per chunk before it counts as missing in this round (only without window)
+    SCHEMA_ROUNDS = 4   # rounds: from the second one on, only what is still missing is fetched
+    SCHEMA_ROUND_PAUSE = 20.0  # seconds of pause between two rounds (the channel should recover)
+    SCHEMA_PAUSE = 3.0  # seconds of pause between two chunks
+    SCHEMA_WAIT = 30    # seconds to wait per single request: a single namespace response is small
+    SCHEMA_DEADLINE = 600  # upper limit in seconds per node: an unreachable node does not block any longer
+    SCHEMA_WINDOW = 1   # requests open at the same time; 1 = one after another (default), more only if explicitly requested
 
     def _write_json(self, path, obj):
         tmp = path + ".tmp"
@@ -794,19 +794,19 @@ class ProvisionBackend:
                 pass
 
     def schema(self, dest, identity, refresh=False, schema_hash=None, allow_fetch=True, window=None):
-        """Schema je Namespace; per Hash zwischengespeichert (spart LoRa-Airtime).
+        """Schema per namespace; cached by hash (saves LoRa airtime).
 
-        Fehlende Namespaces werden in Portionen geholt und nach jeder Portion gespeichert. Der Cache wird nie
-        geleert: ``refresh`` holt alles neu, überschreibt aber nur, was tatsächlich ankommt.
-        ``allow_fetch=False``: fehlt etwas, wird nicht über Funk gefragt, sondern SchemaMissing ausgelöst
-        (GetSchema hat schon Nodes zum Hängen gebracht).
+        Missing namespaces are fetched in chunks and stored after each chunk. The cache is never
+        emptied: ``refresh`` fetches everything again but only overwrites what actually arrives.
+        ``allow_fetch=False``: if something is missing, nothing is asked over radio; SchemaMissing is raised
+        (GetSchema has already made nodes hang).
         """
         dest = self._check(dest)
         caps = self.capabilities(dest, identity)
         if schema_hash is None and any(not c["hash"] for c in caps):
             schema_hash = self.info(dest, identity).get("schema_hash")
         for cap in caps:
-            if not cap["hash"] and schema_hash:  # ältere Firmware: nur der Gesamt-Schema-Hash aus GetInfo
+            if not cap["hash"] and schema_hash:  # older firmware: only the overall schema hash from GetInfo
                 cap["hash"] = int(schema_hash)
         by_id = {c["id"]: c for c in caps}
         cache = self._load_json(self._cache_path(dest), {})
@@ -817,11 +817,11 @@ class ProvisionBackend:
             if hit and cap["hash"] and hit.get("hash") == cap["hash"]:
                 found[cap["id"]] = hit["ns"]
             elif cap["hash"] and (cap["id"], cap["hash"]) in shared:
-                # gleicher Hash = gleiches Schema: von einem anderen Node uebernehmen, ohne Funk
+                # same hash = same schema: take it over from another node, without radio
                 found[cap["id"]] = shared[(cap["id"], cap["hash"])]
                 from_shared.append(cap["id"])
             elif hit and not refresh:
-                # Schema bekannt, Hash weicht ab: gespeichertes Schema sofort verwenden, nicht erst den Node fragen
+                # Schema known, hash differs: use the stored schema right away, do not ask the node first
                 found[cap["id"]] = hit["ns"]
                 stale.add(cap["id"])
             else:
@@ -843,24 +843,24 @@ class ProvisionBackend:
         def store():
             out = dict(cache)
             for nid, ns in found.items():
-                if nid in stale:  # veraltetes Schema nie als aktuell zwischenspeichern
+                if nid in stale:  # never cache an outdated schema as current
                     continue
                 h = by_id.get(nid, {}).get("hash")
-                if h:  # ohne Hash nicht zwischenspeichern (sonst nie aktuell)
+                if h:  # do not cache without a hash (otherwise never current)
                     out[str(nid)] = {"hash": h, "ns": ns}
             self._write_json(self._cache_path(dest), out)
 
-        # Durchgänge: Was ankommt, wird sofort gespeichert. Jeder weitere Durchgang holt nur noch, was fehlt.
+        # Rounds: whatever arrives is stored at once. Every further round only fetches what is still missing.
         if from_shared:
-            store()  # sonst fehlt der Cache dieses Nodes (set_state liest die Feldtypen daraus)
+            store()  # otherwise the cache of this node is missing (set_state reads the field types from it)
         window = max(1, int(window or self.SCHEMA_WINDOW))
-        tries = self.SCHEMA_TRIES if window == 1 else 1  # mit Fenster wiederholen die weiteren Durchgänge
+        tries = self.SCHEMA_TRIES if window == 1 else 1  # with a window, the further rounds do the retrying
         deadline = time.time() + self.SCHEMA_DEADLINE
         pending = [missing[i:i + self.SCHEMA_CHUNK] for i in range(0, len(missing), self.SCHEMA_CHUNK)]
         still = []
 
         def fetch(part):
-            n_tries = tries if len(part) == 1 else 1  # grosse Portionen werden im naechsten Durchgang geteilt
+            n_tries = tries if len(part) == 1 else 1  # large chunks are split in the next round
             wait = min(120, self.SCHEMA_WAIT + 5 * (len(part) - 1))
             for attempt in range(n_tries):
                 if time.time() > deadline:
@@ -883,13 +883,13 @@ class ProvisionBackend:
                 found[ns["id"]] = ns
                 got.add(ns["id"])
             store()
-            rest = [n for n in part if n not in got]  # Antwort ohne den erfragten Namespace gilt als fehlend
+            rest = [n for n in part if n not in got]  # a response without the requested namespace counts as missing
             if rest:
                 still.append(rest)
 
         with self._lock:
             call_lock = self._call_locks.setdefault(dest, threading.Lock())
-        # Mit Fenster hält diese Funktion die Sperre des Nodes selbst; die Einzelanfragen laufen dann ohne eigene Sperre.
+        # With a window, this function holds the node's lock itself; the single requests then run without their own lock.
         with (call_lock if window > 1 else contextlib.nullcontext()):
             for rnd in range(self.SCHEMA_ROUNDS):
                 if not pending or time.time() > deadline:
@@ -911,11 +911,11 @@ class ProvisionBackend:
                         take(part, fetch(part))
                 pending = [h for p in still for h in ((p[:len(p) // 2], p[len(p) // 2:]) if len(p) > 1 else (p,))]
             if window > 1 and pending:
-                self._drop_link(dest, identity)  # der nächste Aufruf baut den Link neu auf
+                self._drop_link(dest, identity)  # the next call builds the link again
         failed = []
         for part in pending:
             if all(str(n) in cache for n in part):
-                # Node antwortet nicht: gespeichertes (evtl. veraltetes) Schema für genau diese Namespaces
+                # Node does not answer: stored (possibly outdated) schema for exactly these namespaces
                 self._log("GetSchema %s ohne Antwort – verwende zwischengespeichertes Schema (Hash weicht ab)" % part, True)
                 for n in part:
                     found[n] = cache[str(n)]["ns"]
@@ -924,7 +924,7 @@ class ProvisionBackend:
                 failed.extend(part)
         self._schema_state[dest] = {"stale": len(stale), "at": time.time(), "missing": failed}
         if failed:
-            # Der Fortschritt ist gespeichert: der nächste Versuch holt nur die fehlenden Namespaces.
+            # The progress is saved: the next attempt only fetches the missing namespaces.
             raise ProvisionError(
                 "Schema unvollständig: %d von %d Namespaces fehlen (%s). Was angekommen ist, ist gespeichert; "
                 "ein neuer Versuch holt nur die fehlenden." % (len(failed), len(caps), ", ".join(str(n) for n in failed)),
@@ -932,7 +932,7 @@ class ProvisionBackend:
         return [found[c["id"]] for c in caps if c["id"] in found]
 
     def _shared_index(self, dest):
-        """{(namespace-id, hash): Schema} aus den Caches aller anderen Nodes (nur vom Node bestaetigte Eintraege)."""
+        """{(namespace id, hash): schema} from the caches of all other nodes (only entries confirmed by the node)."""
         out = {}
         try:
             names = sorted(os.listdir(self.cache_dir))
@@ -952,7 +952,7 @@ class ProvisionBackend:
         return out
 
     def _schema_donors(self, dest, ids):
-        """Gespeicherte Schemas anderer Nodes mit genau denselben Namespace-IDs (übernehmbar ohne Funkverkehr)."""
+        """Stored schemas of other nodes with exactly the same namespace IDs (can be taken over without radio traffic)."""
         out = []
         try:
             names = sorted(os.listdir(self.cache_dir))
@@ -975,10 +975,10 @@ class ProvisionBackend:
         return out
 
     def adopt_schema(self, dest, identity, donor):
-        """Übernimmt das gespeicherte Schema eines gleichartigen Nodes (nur fehlende Namespaces, ohne GetSchema).
+        """Takes over the stored schema of a node of the same kind (missing namespaces only, without GetSchema).
 
-        Die Einträge werden mit Hash 0 markiert: sie gelten als „nicht vom Node bestätigt“ und werden nie
-        automatisch über Funk ersetzt. Unterschiede gibt es höchstens bei Standardwerten.
+        The entries are marked with hash 0: they count as "not confirmed by the node" and are never
+        replaced automatically over radio. Differences occur at most in default values.
         """
         dest = self._check(dest)
         donor = self._check(donor)
@@ -1000,7 +1000,7 @@ class ProvisionBackend:
         return {"namespaces": added, "donor": donor}
 
     def cache_info(self, dest, node_hash=None):
-        """Zustand des Schema-Caches eines Nodes für die Anzeige."""
+        """State of a node's schema cache for display."""
         dest = self._check(dest)
         path = self._cache_path(dest)
         cache = self._load_json(path, {})
@@ -1025,15 +1025,15 @@ class ProvisionBackend:
         if adopted:
             status = "adopted"
         elif node_hash is not None and len(hashes) == 1:
-            # Firmware 1.86: ein Gesamt-Hash für alle Namespaces, direkt mit dem Hash aus GetInfo vergleichbar
+            # Firmware 1.86: one overall hash for all namespaces, directly comparable with the hash from GetInfo
             status = "current" if hashes == {int(node_hash)} else "stale"
         elif state is not None:
-            # Neuere Firmware: je Namespace ein Hash (GetCapabilities). Der Gesamt-Hash aus GetInfo ändert sich bei
-            # jedem Commit und je Node und taugt nicht zum Vergleich; maßgeblich ist der letzte Lauf von schema().
+            # Newer firmware: one hash per namespace (GetCapabilities). The overall hash from GetInfo changes with
+            # every commit and per node and is useless for comparison; what counts is the last run of schema().
             status = "stale" if state["stale"] else "current"
             from_state = True
         elif node_hash is not None:
-            status = "unchecked"  # Namespace-Hashes werden erst beim Öffnen des Nodes geprüft (kostet eine Anfrage mehr)
+            status = "unchecked"  # Namespace hashes are only checked when the node is opened (costs one more request)
         else:
             status = "unknown"
         out = {"present": True, "status": status, "namespaces": len(cache), "fields": fields, "saved": saved,
@@ -1046,7 +1046,7 @@ class ProvisionBackend:
     def _types(self, dest, identity):
         cache = self._load_json(self._cache_path(dest), {})
         if not cache:
-            self.schema(dest, identity, allow_fetch=False)  # ohne Cache: SchemaMissing statt GetSchema über Funk
+            self.schema(dest, identity, allow_fetch=False)  # without cache: SchemaMissing instead of GetSchema over radio
             cache = self._load_json(self._cache_path(dest), {})
         types = {}
         for nid, hit in cache.items():
@@ -1055,21 +1055,21 @@ class ProvisionBackend:
         return types
 
     def overview(self, dest, identity, allow_fetch=True):
-        """Alles für die Anzeige: Info, Schema, Werte, Entwürfe und Cache-Zustand."""
+        """Everything for display: info, schema, values, drafts and cache state."""
         info = self.info(dest, identity)
         if allow_fetch:
-            # Werte vor dem (großen) Schema holen: direkt nach einer langen Schema-Übertragung blieben Antworten aus
+            # Fetch values before the (large) schema: right after a long schema transfer, responses failed to arrive
             st = self.get_state(dest, identity, None, True)
             schema = self.schema(dest, identity, False, info.get("schema_hash"))
         else:
-            # Kein GetSchema über Funk: fehlt etwas, scheitert das sofort (SchemaMissing), vor dem teuren GetState
+            # No GetSchema over radio: if something is missing, this fails at once (SchemaMissing), before the expensive GetState
             schema = self.schema(dest, identity, False, info.get("schema_hash"), allow_fetch=False)
             st = self.get_state(dest, identity, None, True)
         return {"info": info, "schema": schema, "values": st["values"], "drafts": st["drafts"],
                 "cache": self.cache_info(dest)}
 
     def ping(self, dest, identity):
-        """Verbindungstest: Link und GetInfo, nichts weiter (kein Schema, kein GetState)."""
+        """Connection test: link and GetInfo, nothing else (no schema, no GetState)."""
         dest = self._check(dest)
         t0 = time.time()
         info = self.info(dest, identity)
@@ -1107,7 +1107,7 @@ class ProvisionBackend:
                 "hash": body.get(GSK_HASH),
             }
         else:
-            # Flaches Format (ältere Firmware): {ns: {feld: wert}}
+            # flat format (older firmware): {ns: {field: value}}
             self._flat[(dest or "").strip().lower()] = True
             res = {"values": _ns_map(body), "drafts": {}, "hash": None}
         self._learn_name(dest, res["values"])
@@ -1115,7 +1115,7 @@ class ProvisionBackend:
 
     @staticmethod
     def _validate(f, value):
-        """Prüft einen Wert gegen die Grenzen aus dem Schema, bevor er über Funk geschickt wird."""
+        """Checks a value against the limits from the schema before it is sent over radio."""
         t, name = f["type"], f["name"]
         if t in ("int", "float"):
             try:
@@ -1149,7 +1149,7 @@ class ProvisionBackend:
                 raise ProvisionError("'%s': doppelte Einträge" % name)
 
     def set_state(self, dest, identity, changes):
-        """changes: {nsId: {fieldId: wert}} – Typen kommen aus dem Schema des Nodes."""
+        """changes: {nsId: {fieldId: value}}; the types come from the node's schema."""
         dest = self._check(dest)
         if not isinstance(changes, dict) or not changes:
             raise ProvisionError("Keine Änderungen übergeben")
@@ -1181,7 +1181,7 @@ class ProvisionBackend:
         body, errors = send(bool(known))
         if known is None and not int(body.get(SK_APPLIED, 0) or 0) and errors and all(
                 e["ns"] == GK_STATE and e["code"] == 3 for e in errors):
-            # Der Node hat den Umschlag {3: {...}} als Namespace 3 gelesen: er erwartet das flache Format
+            # The node read the envelope {3: {...}} as namespace 3: it expects the flat format
             self._log("SetState: Node %s erwartet das flache Format, sende erneut" % dest)
             self._flat[dest] = True
             body, errors = send(True)
@@ -1207,10 +1207,10 @@ class ProvisionBackend:
             self.call(dest, identity, OP["Reboot"], timeout=10)
         except ProvisionError as exc:
             if not exc.timeout:
-                # Kein Link, Node unbekannt, keine Identity oder Fehlerantwort des Nodes (z. B. UnknownOp):
-                # der Neustart wurde nicht ausgelöst, also nicht als gesendet melden
+                # No link, unknown node, no identity or error response from the node (e.g. UnknownOp):
+                # the reboot was not triggered, so do not report it as sent
                 raise
-            # Zeitüberschreitung nach gesendeter Anfrage: der Node startet vermutlich schon neu
+            # Timeout after the request was sent: the node is probably already rebooting
             acked = False
         self._drop_link(self._check(dest), identity)
         return {"acked": acked}
@@ -1221,7 +1221,7 @@ class ProvisionBackend:
                 self._last_used[key] = time.time()
 
     def _reap_loop(self):
-        """Baut Management-Links ab, die länger als IDLE_TIMEOUT unbenutzt sind (nie während einer laufenden Anfrage)."""
+        """Tears down management links unused for longer than IDLE_TIMEOUT (never during a running request)."""
         while not self._stop.wait(15):
             now = time.time()
             with self._lock:
@@ -1235,7 +1235,7 @@ class ProvisionBackend:
                 self._drop_link(*key)
 
     def disconnect(self, dest, identity=None):
-        """Baut den Management-Link zum Node ab (ohne Identity: alle Links zu diesem Node)."""
+        """Tears down the management link to the node (without identity: all links to this node)."""
         dest = self._check(dest)
         with self._lock:
             keys = [k for k in self._links if k[0] == dest and (not identity or k[1] == identity)]
@@ -1247,7 +1247,7 @@ class ProvisionBackend:
         return {"closed": len(keys)}
 
     def flush(self):
-        """Gebündelte Schreibvorgänge sofort ausführen."""
+        """Runs bundled writes at once."""
         self._nodes_writer.flush()
 
     def shutdown(self):
