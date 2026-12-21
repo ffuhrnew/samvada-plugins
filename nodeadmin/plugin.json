@@ -1,0 +1,8 @@
+{
+  "name": "nodeadmin",
+  "version": "0.1.0",
+  "api": 1,
+  "title": "Node admin",
+  "description": "Remote management of microReticulum nodes over a Reticulum link.",
+  "permissions": ["rns.path", "rns.raw"]
+}
