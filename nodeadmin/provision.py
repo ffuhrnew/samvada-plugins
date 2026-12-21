@@ -1,22 +1,20 @@
-# Copied from bindu 0.1.3 (bindu/provision.py). Only change: the two helpers below replace the import from .nomad.
 """Remote management of microReticulum nodes (provisioning protocol).
 
 The same protocol as the RNode console of the firmware, but directly over an
 RNS link to the destination ``rnstransport.remote.management`` (request path
 ``/provision``), without rnsapid/MeshChatX. Payload: MsgPack ``[op, seq, body]``.
 
-The node only accepts requests from identities on its allow list; bindu
+The node only accepts requests from identities on its allow list; the client
 logs in with one of its identities for this (link ``identify``).
 
-Change compared to 0.3.11: fast retries on LoRa. Small requests (GetInfo, GetCapabilities)
+Fast retries on LoRa. Small requests (GetInfo, GetCapabilities)
 only wait FAST_TIMEOUT seconds and are repeated up to FAST_RETRIES times on the same
 link (with a new identify before). The link is only torn down after the last
 failed attempt. Link setup: shorter attempts, more attempts.
 
-Change 0.3.14: log lines also go to the log file; connection test (GetInfo only); GetSchema only
-after confirmation (a node without cache does not get it automatically); take over the schema of a node
-of the same kind; display of the cache state; outdated paths are refreshed before link setup;
-mgmt_nodes.json is written in batches.
+Log lines also go to the log file. A connection test sends GetInfo only, and GetSchema is only sent
+after confirmation. The schema of a node of the same kind can be taken over. The cache state is
+displayed, and mgmt_nodes.json is written in batches.
 """
 
 import collections
@@ -68,7 +66,7 @@ class DeferredWriter:
             except Exception:
                 pass
 
-LOG = logging.getLogger("bindu.provision")
+LOG = logging.getLogger("nodeadmin.provision")
 
 HASH_RE = re.compile(r"^[0-9a-f]{32}$")
 NS_ASPECTS = ("rnstransport", "remote", "management")
@@ -245,7 +243,7 @@ class ProvisionBackend:
         self._schema_state = {}  # dest -> {"stale": count, "at": time}: result of the last schema() run
         if wire is None:
             self.RNS.Transport.register_announce_handler(_MgmtAnnounces(self))
-            threading.Thread(target=self._reap_loop, name="bindu-mgmt-reaper", daemon=True).start()
+            threading.Thread(target=self._reap_loop, name="nodeadmin-mgmt-reaper", daemon=True).start()
 
     # ---------- helpers ----------
 
@@ -583,7 +581,7 @@ class ProvisionBackend:
                                  "text": text if len(text) <= 400 else text[:400] + " …"})
         LOG.log(logging.ERROR if error else logging.INFO, text)
         try:
-            self.RNS.log("bindu/provision: " + text, self.RNS.LOG_ERROR if error else self.RNS.LOG_VERBOSE)
+            self.RNS.log("nodeadmin: " + text, self.RNS.LOG_ERROR if error else self.RNS.LOG_VERBOSE)
         except Exception:
             pass
 
@@ -707,7 +705,7 @@ class ProvisionBackend:
             if exc.timeout:
                 raise ProvisionError(
                     "Der Link steht, aber der Node beantwortet GetInfo nicht (%d Versuche). Er hängt vermutlich: "
-                    "einige Minuten warten, hilft das nicht, am Node Strom trennen. Ein Neustart über bindu geht "
+                    "einige Minuten warten, hilft das nicht, am Node Strom trennen. Ein Neustart über nodeadmin geht "
                     "nur, solange er antwortet." % (FAST_RETRIES + 1),
                     timeout=True,
                 ) from exc

@@ -1,6 +1,6 @@
 """Node admin: remote management of microReticulum nodes, as a samvada plugin.
 
-What: the node management of bindu (provisioning protocol over an RNS link) with a declarative samvada UI.
+What: node management for microReticulum nodes (provisioning protocol over an RNS link) with a declarative samvada UI.
 Why:  the core stays untouched; every samvada front end can draw these pages.
 How:  provision.py does the radio work. Radio requests take seconds to minutes, so each one runs in a background
       thread (plugin handlers share the core's event loop and must not block). While a job runs the page reloads
@@ -27,7 +27,7 @@ IDENTITY = "plugin"  # label only: the plugin has exactly one identity
 
 
 class _Host:
-    """The few things ProvisionBackend expects from bindu's NomadNet backend."""
+    """The few things ProvisionBackend expects from a NomadNet backend."""
 
     def __init__(self, ctx):
         self.ctx = ctx

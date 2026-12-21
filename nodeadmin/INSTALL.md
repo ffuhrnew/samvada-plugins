@@ -1,6 +1,6 @@
 # nodeadmin – remote management of microReticulum nodes (samvada plugin)
 
-Runs the node management of bindu (provisioning protocol over an RNS link, `rnstransport.remote.management`) inside
+Runs node management (provisioning protocol over an RNS link, `rnstransport.remote.management`) inside
 samvada. Needs no core change. Every samvada front end (web, TUI, app) shows the page "Node admin".
 
 ## Install (on the samvada host)
@@ -21,11 +21,6 @@ hash into `mgmt_allowed` of every node it should manage. The identity file lives
 3. Change values -> "Save as draft" -> "Commit this section". Fields marked * need a reboot; committing them asks first.
 4. Long radio jobs run in the background; the page shows a progress bar and refreshes itself. One job at a time.
 
-## Tests
-    pip install samvada pytest aiohttp
-    BINDU_SRC=/path/to/bindu python -m pytest tests     # uses bindu's simulated node (tests/fakedevice.py)
-
 ## Notes
-- `provision.py` is bindu 0.1.3's `provision.py` (same licence as bindu), only the import of two small helpers was inlined.
-- Not carried over from bindu yet: bulk schema options (window), per-node cache status text, node forget (planned).
+- Not implemented yet: bulk schema options (window), per-node cache status text, node forget (planned).
 - Plugins run in the core process with its rights (see docs/plugin-api-v1.md). Reboot, commit and factory-type commands ask for confirmation.
