@@ -342,6 +342,14 @@ class ProvisionBackend:
         with self._lock:
             self._nodes.pop(dest, None)
         self._write_nodes()
+        self.disconnect(dest)
+        try:
+            os.unlink(self._cache_path(dest))
+        except OSError:
+            pass
+        for memory in (self._schema_state, self._flat):
+            memory.pop(dest, None)
+        self._nocompress.discard(dest)
         return {}
 
     def rename(self, dest, name):
@@ -777,7 +785,7 @@ class ProvisionBackend:
 
     SCHEMA_CHUNK = 10  # namespaces per GetSchema request in the first round; every further round halves it (small responses get lost less often on LoRa)
     SCHEMA_TRIES = 3    # attempts per chunk before it counts as missing in this round (only without window)
-    SCHEMA_ROUNDS = 4   # rounds: from the second one on, only what is still missing is fetched
+    SCHEMA_ROUNDS = 5   # rounds: from the second one on, only what is still missing is fetched
     SCHEMA_ROUND_PAUSE = 20.0  # seconds of pause between two rounds (the channel should recover)
     SCHEMA_PAUSE = 3.0  # seconds of pause between two chunks
     SCHEMA_WAIT = 30    # seconds to wait per single request: a single namespace response is small
@@ -834,7 +842,7 @@ class ProvisionBackend:
             self._log("Schema: %d of %d namespaces taken from the cache of other nodes (same hash), no radio"
                       % (len(from_shared), len(caps)))
         if stale:
-            self._log("Hash differs for %d of %d namespaces (%s), using the stored schema"
+            self._log("Hash differs for %d of %d namespaces (%s), using the stored schema ('Reload schema' fetches it from the node)"
                       % (len(stale), len(caps), ", ".join(str(n) for n in sorted(stale))))
         if missing and not allow_fetch:
             raise SchemaMissing(
@@ -1057,13 +1065,13 @@ class ProvisionBackend:
                 types[(int(nid), f["id"])] = f
         return types
 
-    def overview(self, dest, identity, allow_fetch=True):
+    def overview(self, dest, identity, allow_fetch=True, refresh=False, window=None):
         """Everything for display: info, schema, values, drafts and cache state."""
         info = self.info(dest, identity)
         if allow_fetch:
             # Fetch values before the (large) schema: right after a long schema transfer, responses failed to arrive
             st = self.get_state(dest, identity, None, True)
-            schema = self.schema(dest, identity, False, info.get("schema_hash"))
+            schema = self.schema(dest, identity, refresh, info.get("schema_hash"), window=window)
         else:
             # No GetSchema over radio: if something is missing, this fails at once (SchemaMissing), before the expensive GetState
             schema = self.schema(dest, identity, False, info.get("schema_hash"), allow_fetch=False)

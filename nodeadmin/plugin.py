@@ -193,13 +193,35 @@ def render(ctx):
             out += [ui.Text("No stored schema for this node. Fetching it over radio takes long and has made nodes hang.")]
             out += [ui.Button("Use schema of %s (%d fields)" % (d["name"], d["fields"]), "adopt", {"donor": d["dest"]})
                     for d in s.donors]
-            out += [ui.Button("Fetch schema over radio", "fetch_schema")]
+            out += [ui.Form("fetch_schema", [_window_field()], "Fetch schema over radio")]
+        out += [ui.KeyValue([("Schema cache", _cache_text(s.backend.cache_info(s.dest)))])]
+        if not s.job:
+            if s.data:
+                out += [ui.Form("reload_schema", [_window_field()], "Reload schema over radio")]
+            out += [ui.Button("Forget node", "forget")]
     if s.data:
         out += _node_view(s)
     if events:
         out += [ui.Divider(), ui.Bullets([time.strftime("%H:%M:%S ", time.localtime(e["t"])) + e["text"][:160]
                                           for e in events])]
     return ui.Page("Node admin", out, refresh_seconds=3 if s.job else 0)
+
+
+CACHE_STATUS = {"none": "nothing stored", "current": "current", "stale": "outdated", "adopted": "copied from another node",
+                "unchecked": "not checked yet", "unknown": "stored, not checked yet"}
+
+
+def _cache_text(cache):
+    text = CACHE_STATUS.get(cache["status"], cache["status"])
+    if not cache["present"]:
+        return text
+    saved = time.strftime("%Y-%m-%d %H:%M", time.localtime(cache["saved"]))
+    return "%s (%d sections, %d fields, saved %s)" % (text, cache["namespaces"], cache["fields"], saved)
+
+
+def _window_field():
+    return ui.Field("window", "Parallel requests", "select", options=[(n, str(n)) for n in (1, 2, 3, 4)], default=1,
+                    help="1 is safest on LoRa")
 
 
 def _rows(data, ns):
@@ -280,8 +302,8 @@ def _reload_values(s):
     s.data.update(values=state_["values"], drafts=state_["drafts"], at=time.strftime("%H:%M:%S"))
 
 
-def _load(s, allow_fetch):
-    data = s.backend.overview(s.dest, IDENTITY, allow_fetch)
+def _load(s, allow_fetch, refresh=False, window=None):
+    data = s.backend.overview(s.dest, IDENTITY, allow_fetch, refresh, window)
     data["at"] = time.strftime("%H:%M:%S")
     s.data, s.donors = data, None
 
@@ -346,7 +368,33 @@ def do_load(s, v):
 @action("fetch_schema")
 @needs_node
 def do_fetch(s, v):
-    s.start("Fetch schema", lambda: _load(s, True))
+    window = int(v.get("window") or 1)
+    s.start("Fetch schema", lambda: _load(s, True, window=window))
+
+
+@action("reload_schema")
+@needs_node
+def do_reload_schema(s, v):
+    window = int(v.get("window") or 1)
+    if not v.get("confirmed"):
+        s.confirm = ("Reload the whole schema over radio? This takes long and has made nodes hang.",
+                     "reload_schema", {"window": window})
+        return
+    s.start("Reload schema", lambda: _load(s, True, True, window))
+
+
+@action("forget")
+@needs_node
+def do_forget(s, v):
+    if s.job:
+        s.message = "Busy: %s. Wait until it has finished." % s.job
+        return
+    if not v.get("confirmed"):
+        s.confirm = ("Forget this node? Its name and stored schema are deleted on this host.", "forget", {})
+        return
+    s.backend.forget(s.dest)
+    s.select("")
+    s.message = "Node forgotten."
 
 
 @action("adopt")

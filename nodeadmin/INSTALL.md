@@ -22,5 +22,6 @@ hash into `mgmt_allowed` of every node it should manage. The identity file lives
 4. Long radio jobs run in the background; the page shows a progress bar and refreshes itself. One job at a time.
 
 ## Notes
-- Not implemented yet: bulk schema options (window), per-node cache status text, node forget (planned).
+- "Reload schema over radio" fetches everything again. "Parallel requests" above 1 is faster on good links.
+- "Forget node" deletes the name and the stored schema on this host. It changes nothing on the node.
 - Plugins run in the core process with its rights (see docs/plugin-api-v1.md). Reboot, commit and factory-type commands ask for confirmation.

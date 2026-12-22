@@ -8,7 +8,7 @@ Plugins for [samvada](https://github.com/ffuhrnew/samvada), the Reticulum/LXMF m
 | `nodeadmin/` | Remote management of microReticulum nodes over a Reticulum link: show and change settings, reboot. Page: Node admin. See `nodeadmin/INSTALL.md`. |
 | `ping/` | The small example plugin shipped with the core (path check by destination hash), kept here unchanged as a reference. |
 | `systemd/hardening.conf` | Optional systemd drop-in that confines the service (read-only file system except its own folders, only the RNode device). |
-| `tests/` | Tests for `rnstools` only (no radio hardware needed). |
+| `tests/` | Tests for `rnstools` and `nodeadmin` (no radio hardware needed). |
 
 Plugins run inside the samvada process and are not sandboxed. Install only plugins you trust.
 
