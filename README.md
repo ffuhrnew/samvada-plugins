@@ -5,9 +5,10 @@ Plugins for [samvada](https://github.com/ffuhrnew/samvada), the Reticulum/LXMF m
 | Folder | What it is |
 |---|---|
 | `rnstools/` | Diagnostics for the Reticulum instance inside samvada: interface status (`rnstatus`), path table (`rnpath`), probe (`rnprobe`), and a console for `rnstatus` / `rnpath` / `rnid` command lines. Pages: Status, Paths, Probe, Console. |
+| `nodeadmin/` | Remote management of microReticulum nodes over a Reticulum link: show and change settings, reboot. Page: Node admin. See `nodeadmin/INSTALL.md`. |
 | `ping/` | The small example plugin shipped with the core (path check by destination hash), kept here unchanged as a reference. |
 | `systemd/hardening.conf` | Optional systemd drop-in that confines the service (read-only file system except its own folders, only the RNode device). |
-| `tests/` | Tests for `rnstools` (no radio hardware needed). |
+| `tests/` | Tests for `rnstools` only (no radio hardware needed). |
 
 Plugins run inside the samvada process and are not sandboxed. Install only plugins you trust.
 
@@ -66,6 +67,10 @@ Probe limits (to protect a shared LoRa channel): at most 3 packets per run, 1 to
 60 s pause after a run, one run at a time. The values are at the top of `rnstools/plugin.py`.
 
 HTTP routes of `rnstools` (under `/api/v1/plugins/rnstools/api`): `GET /status`, `GET /paths`, `GET /{hash}` (same answer as `ping`).
+
+## nodeadmin
+
+Install, enabling and the allow list on your nodes are described in [nodeadmin/INSTALL.md](nodeadmin/INSTALL.md).
 
 ## Optional: harden the service
 

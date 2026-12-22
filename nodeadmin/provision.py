@@ -196,7 +196,7 @@ def to_wire(ftype, value):
         if t == "byteslist":
             return [bytes.fromhex(v) for v in (value or [])]
     except (ValueError, TypeError):
-        raise ProvisionError("Ungültiger Wert für Feldtyp %s" % t)
+        raise ProvisionError("Invalid value for field type %s" % t)
     return None  # void / none
 
 
@@ -260,7 +260,7 @@ class ProvisionBackend:
     def _check(dest):
         dest = (dest or "").strip().lower()
         if not HASH_RE.match(dest):
-            raise ProvisionError("Ziel-Hash muss aus 32 Hex-Zeichen bestehen")
+            raise ProvisionError("Target hash must be 32 hex characters")
         return dest
 
     def _trim_nodes(self):
@@ -389,8 +389,8 @@ class ProvisionBackend:
         if ident is not None:
             return RNS.Destination(ident, RNS.Destination.OUT, RNS.Destination.SINGLE, *NS_ASPECTS)
         raise ProvisionError(
-            "Node unbekannt – kein Announce und keine Pfadantwort für diesen Hash "
-            "(Destination-Hash von rnstransport.remote.management prüfen, Netz-Anbindung?)"
+            "Unknown node: no announce and no path response for this hash "
+            "(check the destination hash of rnstransport.remote.management; is the network connected?)"
         )
 
     def _path_age(self, h):
@@ -410,8 +410,8 @@ class ProvisionBackend:
             self.RNS.Transport.request_path(h)
         except Exception:
             return
-        self._log("Pfad zu %s aufgefrischt (%s%s)" % (
-            h.hex()[:8], why, ", alt %.0f s" % before if before is not None else ""))
+        self._log("Path to %s refreshed (%s%s)" % (
+            h.hex()[:8], why, ", %.0f s old" % before if before is not None else ""))
         end = time.time() + PATH_REFRESH_WAIT
         while time.time() < end:
             age = self._path_age(h)
@@ -437,22 +437,22 @@ class ProvisionBackend:
                 # A link that never became active makes Reticulum drop the path to the destination (Transport.expire_path).
                 # So never abort before our own setup deadline, and make sure of the path before every attempt.
                 if not RNS.Transport.has_path(destination.hash):
-                    self._log("Pfad zu %s fehlt – Pfadanfrage (bis %d s)" % (destination.hash.hex()[:8], min(timeout, PATH_WAIT)))
+                    self._log("No path to %s yet, requesting it (up to %d s)" % (destination.hash.hex()[:8], min(timeout, PATH_WAIT)))
                     RNS.Transport.request_path(destination.hash)
                     end = time.time() + min(timeout, PATH_WAIT)
                     while time.time() < end and not RNS.Transport.has_path(destination.hash):
                         time.sleep(0.1)
                     if not RNS.Transport.has_path(destination.hash):
-                        self._log("kein Pfad zu %s (Versuch %d/%d)" % (destination.hash.hex(), attempt + 1, attempts), True)
+                        self._log("no path to %s (attempt %d/%d)" % (destination.hash.hex(), attempt + 1, attempts), True)
                         continue
                 elif attempt > 0:
                     pass  # no path refresh between link attempts (by design)
                 else:
                     age = self._path_age(destination.hash)
                     if age is not None and age > PATH_MAX_AGE:
-                        self._refresh_path(destination.hash, "Pfad ist alt")
+                        self._refresh_path(destination.hash, "path is old")
                 established, closed = threading.Event(), threading.Event()
-                self._log("Link-Aufbau zu %s, Versuch %d/%d" % (destination.hash.hex()[:8], attempt + 1, attempts))
+                self._log("Setting up link to %s, attempt %d/%d" % (destination.hash.hex()[:8], attempt + 1, attempts))
                 t_start = time.time()
                 link = RNS.Link(
                     destination,
@@ -464,9 +464,9 @@ class ProvisionBackend:
                 while time.time() < end and not established.is_set() and not closed.is_set():
                     time.sleep(0.05)
                 if established.is_set():
-                    self._log("Link steht nach %.1f s (RTT %.1f s)" % (time.time() - t_start, link.rtt or 0))
+                    self._log("Link established after %.1f s (RTT %.1f s)" % (time.time() - t_start, link.rtt or 0))
                     break
-                self._log("Link-Versuch %d/%d ohne Erfolg nach %.0f s" % (attempt + 1, attempts, time.time() - t_start), True)
+                self._log("Link attempt %d/%d failed after %.0f s" % (attempt + 1, attempts, time.time() - t_start), True)
                 try:
                     link.teardown()
                 except Exception:
@@ -475,10 +475,10 @@ class ProvisionBackend:
             if link is None:
                 hops = RNS.Transport.hops_to(destination.hash)
                 raise ProvisionError(
-                    "Link zu %s kam in %d Versuchen nicht zustande (%s, %s Hops) – Node antwortet nicht auf den "
-                    "Management-Link: Funkstrecke zu schlecht, Management am Node aus, oder Hash falsch"
+                    "Link to %s was not established in %d attempts (%s, %s hops): the node does not answer the "
+                    "management link. Poor radio path, management disabled on the node, or wrong hash"
                     % (destination.hash.hex(), attempts,
-                       "Pfad vorhanden" if RNS.Transport.has_path(destination.hash) else "kein Pfad",
+                       "path known" if RNS.Transport.has_path(destination.hash) else "no path",
                        hops if hops != RNS.Transport.PATHFINDER_M else "?"))
             if identity is not None:
                 link.identify(identity)
@@ -505,7 +505,7 @@ class ProvisionBackend:
                 link.identify(identity)
                 time.sleep(min(4.0, max(1.0, link.rtt or 1.0)))
         except Exception as exc:
-            self._log("Identify-Wiederholung fehlgeschlagen: %s" % exc, True)
+            self._log("Repeating identify failed: %s" % exc, True)
 
     def _drop_link(self, dest, identity_name):
         with self._lock:
@@ -536,7 +536,7 @@ class ProvisionBackend:
         if not receipt:
             # RNS returns False when the request could not be sent (link no longer active): treat it like a
             # silent node so that call() retries and, after the last try, builds a fresh link.
-            raise ProvisionError("Anfrage konnte nicht gesendet werden (Link nicht aktiv)", timeout=True)
+            raise ProvisionError("Request could not be sent (link not active)", timeout=True)
         # The link stays up on a timeout: call() retries on it and drops it only after the last failed try.
         started = time.time()
         wait_until = started + timeout + 5        # limit while the answer has not even started
@@ -546,7 +546,7 @@ class ProvisionBackend:
         while not done.wait(0.5):
             now = time.time()
             if now >= ceiling:
-                raise ProvisionError("Zeitüberschreitung – Antwort nach %d s nicht vollständig" % RECEIVE_CEILING, timeout=True)
+                raise ProvisionError("Timeout: response still incomplete after %d s" % RECEIVE_CEILING, timeout=True)
             if receipt.status == self.RNS.RequestReceipt.RECEIVING:
                 # The answer is arriving as a Resource: Reticulum retries lost parts itself, so only give up
                 # when nothing has moved for a whole stall window (it never reports failure in this state).
@@ -555,11 +555,11 @@ class ProvisionBackend:
                     last_progress, last_change = progress, now
                     if progress is not None and progress - logged >= 0.25:
                         logged = progress
-                        self._log("Antwort kommt an: %d %%" % int(progress * 100))
+                        self._log("Receiving response: %d %%" % int(progress * 100))
                 if now - last_change > stall_window:
-                    raise ProvisionError("Zeitüberschreitung – Übertragung der Antwort steht seit %d s" % stall_window, timeout=True)
+                    raise ProvisionError("Timeout: response transfer stalled for %d s" % stall_window, timeout=True)
             elif now >= wait_until:
-                raise ProvisionError("Zeitüberschreitung – keine Antwort vom Node", timeout=True)
+                raise ProvisionError("Timeout: no response from the node", timeout=True)
         if box.get("failed"):
             try:
                 ident = self.nomad._load_identity(identity_name)
@@ -567,8 +567,8 @@ class ProvisionBackend:
             except Exception:
                 who = identity_name or "(keine)"
             raise ProvisionError(
-                "Keine Antwort auf die Anfrage (Zeitüberschreitung oder Link verloren). Nur wenn schon die erste "
-                "Anfrage (GetInfo) nie beantwortet wird: steht die Identity %s in der Allow-Liste des Nodes?"
+                "No response to the request (timeout or link lost). Only if already the first "
+                "request (GetInfo) is never answered: is identity %s on the node's allow list?"
                 % who,
                 timeout=True,
             )
@@ -577,7 +577,7 @@ class ProvisionBackend:
             return bytes(response)
         if isinstance(response, (list, tuple)):  # the firmware already delivers the response unpacked
             return list(response)
-        raise ProvisionError("Unerwartete Antwort vom Node (Typ %s: %.80r)" % (type(response).__name__, response))
+        raise ProvisionError("Unexpected response from the node (type %s: %.80r)" % (type(response).__name__, response))
 
     def _log(self, text, error=False):
         with self._lock:
@@ -606,7 +606,7 @@ class ProvisionBackend:
 
         dest = self._check(dest)
         if not identity_name:
-            raise ProvisionError("Identity wählen – der Node lehnt Anfragen ohne Identity aus seiner Allow-Liste ab")
+            raise ProvisionError("Choose an identity: the node rejects requests without an identity from its allow list")
         seq = next(self._seq)
         want_compress = (bool(compress) and op in COMPRESSIBLE_OPS and dest not in self._nocompress
                          and (payload is None or isinstance(payload, dict)))
@@ -621,7 +621,7 @@ class ProvisionBackend:
         with self._lock:
             call_lock = self._call_locks.setdefault(dest, threading.Lock())
         opname = OP_NAMES.get(op, op)
-        self._log("Anfrage %s (op=%s seq=%s, %d Bytes) an %s" % (opname, op, seq, size, dest[:8]))
+        self._log("Request %s (op=%s seq=%s, %d bytes) to %s" % (opname, op, seq, size, dest[:8]))
         if op in FAST_OPS:
             # Small request/response = single packets without Reticulum retries: wait briefly, resend quickly
             timeout = min(timeout, FAST_TIMEOUT if size <= FAST_MAX_BYTES else 4 * FAST_TIMEOUT)
@@ -640,50 +640,50 @@ class ProvisionBackend:
                     except ProvisionError as exc:
                         if exc.timeout and attempt < retries:
                             attempt += 1
-                            self._log("%s seq=%s: keine Antwort nach %s s – Versuch %d von %d (gleicher Link)"
+                            self._log("%s seq=%s: no response after %s s, attempt %d of %d (same link)"
                                       % (opname, seq, timeout, attempt + 1, retries + 1), True)
                             if attempt >= 2 and not parallel:  # two silent attempts: fresh link
-                                self._log("%s seq=%s: Link wird neu aufgebaut" % (opname, seq))
+                                self._log("%s seq=%s: rebuilding the link" % (opname, seq))
                                 self._drop_link(dest, identity_name)
                             else:
                                 self._reidentify(dest, identity_name)
                             continue
                         if op == OP["Reboot"] and exc.timeout:
-                            self._log("Reboot seq=%s: keine Antwort – beim Neustart normal, der Node startet neu" % seq)
+                            self._log("Reboot seq=%s: no response, which is normal while the node restarts" % seq)
                         else:
-                            self._log("%s seq=%s fehlgeschlagen: %s" % (opname, seq, exc), True)
+                            self._log("%s seq=%s failed: %s" % (opname, seq, exc), True)
                         if exc.timeout and not parallel:
                             # only after the last failed attempt: drop the link, the next call builds a new one
                             self._drop_link(dest, identity_name)
                         raise
                     except Exception as exc:
-                        self._log("%s seq=%s fehlgeschlagen: %s" % (opname, seq, exc), True)
+                        self._log("%s seq=%s failed: %s" % (opname, seq, exc), True)
                         raise
             finally:
                 self._touch((dest, identity_name or ""))
-        self._log("Antwort %s (op=%s seq=%s): %s %.2000r" % (opname, op, seq, type(raw).__name__, raw))
+        self._log("Response %s (op=%s seq=%s): %s %.2000r" % (opname, op, seq, type(raw).__name__, raw))
         self._note(dest)
         if isinstance(raw, (bytes, bytearray)):
             try:
                 resp = umsgpack.unpackb(bytes(raw))
             except Exception:
-                raise ProvisionError("Antwort des Nodes nicht lesbar")
+                raise ProvisionError("Cannot read the node's response")
         else:
             resp = raw
         if not isinstance(resp, list) or len(resp) < 2:
-            raise ProvisionError("Antwort des Nodes hat ein unbekanntes Format")
+            raise ProvisionError("The node's response has an unknown format")
         rop, rseq = int(resp[0]), int(resp[1])
         body = resp[2] if len(resp) > 2 else None
         if rseq != seq:
             # RNS matches responses by request ID and only one request runs per node, so just log it
-            self._log("Sequenznummer weicht ab: gesendet %s, Antwort %s (op %s)" % (seq, rseq, rop))
+            self._log("Sequence number differs: sent %s, response %s (op %s)" % (seq, rseq, rop))
         if isinstance(body, dict) and set(body) == {WK_COMPRESSED}:
             blob = body[WK_COMPRESSED]
             try:
                 body = umsgpack.unpackb(heatshrink_decode(bytes(blob)))
             except Exception as exc:
-                raise ProvisionError("Komprimierte Antwort nicht lesbar: %s" % exc)
-            self._log("Antwort entpackt: %d Bytes komprimiert" % len(blob))
+                raise ProvisionError("Cannot read compressed response: %s" % exc)
+            self._log("Response unpacked: %d bytes compressed" % len(blob))
         if rop == OP["Error"]:
             code = body.get(EK_CODE, 99) if isinstance(body, dict) else 99
             msg = body.get(EK_MESSAGE, "Fehler") if isinstance(body, dict) else "Fehler"
@@ -694,7 +694,7 @@ class ProvisionBackend:
                 text += " ns=%s" % ns + (" field=%s" % field if field is not None else "")
             if want_compress and code in (1, 99):
                 self._nocompress.add(dest)
-                self._log("Node %s lehnt die Kompressionsanfrage ab (%s) – ab jetzt ohne Kompression"
+                self._log("Node %s rejects the compression request (%s), continuing without compression"
                           % (dest[:8], text), True)
                 plain = {k: v for k, v in payload.items() if k != WK_REQ_COMPRESS} or None
                 return self.call(dest, identity_name, op, plain, timeout, parallel)
@@ -709,9 +709,9 @@ class ProvisionBackend:
         except ProvisionError as exc:
             if exc.timeout:
                 raise ProvisionError(
-                    "Der Link steht, aber der Node beantwortet GetInfo nicht (%d Versuche). Er ist vermutlich beschäftigt oder schlecht erreichbar: "
-                    "einige Minuten warten und dann erneut versuchen. Ein Neustart über nodeadmin geht "
-                    "nur, solange er antwortet." % (FAST_RETRIES + 1),
+                    "The link is up, but the node does not answer GetInfo (%d attempts). It is probably busy or hard to reach: "
+                    "wait a few minutes and try again. A reboot through nodeadmin only works "
+                    "while the node still answers." % (FAST_RETRIES + 1),
                     timeout=True,
                 ) from exc
             raise
@@ -831,14 +831,14 @@ class ProvisionBackend:
                 missing.append(cap["id"])
 
         if from_shared:
-            self._log("Schema: %d von %d Namespaces aus dem Cache anderer Nodes (gleicher Hash), kein Funk"
+            self._log("Schema: %d of %d namespaces taken from the cache of other nodes (same hash), no radio"
                       % (len(from_shared), len(caps)))
         if stale:
-            self._log("Hash weicht ab bei %d von %d Namespaces (%s) – verwende gespeichertes Schema ('Schema neu' holt es vom Node)"
+            self._log("Hash differs for %d of %d namespaces (%s), using the stored schema"
                       % (len(stale), len(caps), ", ".join(str(n) for n in sorted(stale))))
         if missing and not allow_fetch:
             raise SchemaMissing(
-                "Für diesen Node ist kein vollständiges Schema gespeichert (%d von %d Namespaces fehlen)."
+                "No complete schema is stored for this node (%d of %d namespaces missing)."
                 % (len(missing), len(caps)),
                 self._schema_donors(dest, {c["id"] for c in caps}),
             )
@@ -874,7 +874,7 @@ class ProvisionBackend:
                 except ProvisionError as exc:
                     if not exc.timeout:
                         raise
-                    self._log("GetSchema %s: keine Antwort – Versuch %d von %d" % (part, attempt + 1, n_tries), True)
+                    self._log("GetSchema %s: no response, attempt %d of %d" % (part, attempt + 1, n_tries), True)
             return None
 
         def take(part, body):
@@ -898,7 +898,7 @@ class ProvisionBackend:
                 if not pending or time.time() > deadline:
                     break
                 if rnd:
-                    self._log("Schema: %d Namespaces fehlen noch – Durchgang %d von %d, nur die fehlenden"
+                    self._log("Schema: %d namespaces still missing, round %d of %d, fetching only those"
                               % (sum(len(p) for p in pending), rnd + 1, self.SCHEMA_ROUNDS), True)
                     time.sleep(self.SCHEMA_ROUND_PAUSE)
                 still = []
@@ -919,7 +919,7 @@ class ProvisionBackend:
         for part in pending:
             if all(str(n) in cache for n in part):
                 # Node does not answer: stored (possibly outdated) schema for exactly these namespaces
-                self._log("GetSchema %s ohne Antwort – verwende zwischengespeichertes Schema (Hash weicht ab)" % part, True)
+                self._log("GetSchema %s unanswered, using the cached schema (hash differs)" % part, True)
                 for n in part:
                     found[n] = cache[str(n)]["ns"]
                     stale.add(n)
@@ -929,8 +929,8 @@ class ProvisionBackend:
         if failed:
             # The progress is saved: the next attempt only fetches the missing namespaces.
             raise ProvisionError(
-                "Schema unvollständig: %d von %d Namespaces fehlen (%s). Was angekommen ist, ist gespeichert; "
-                "ein neuer Versuch holt nur die fehlenden." % (len(failed), len(caps), ", ".join(str(n) for n in failed)),
+                "Schema incomplete: %d of %d namespaces missing (%s). What has arrived is stored; "
+                "a new attempt only fetches the missing ones." % (len(failed), len(caps), ", ".join(str(n) for n in failed)),
                 timeout=True)
         return [found[c["id"]] for c in caps if c["id"] in found]
 
@@ -986,11 +986,11 @@ class ProvisionBackend:
         dest = self._check(dest)
         donor = self._check(donor)
         if donor == dest:
-            raise ProvisionError("Ein Node kann kein Schema von sich selbst übernehmen")
+            raise ProvisionError("A node cannot take over its own schema")
         caps = self.capabilities(dest, identity)
         match = {d["dest"] for d in self._schema_donors(dest, {c["id"] for c in caps})}
         if donor not in match:
-            raise ProvisionError("Das Schema von %s passt nicht zu den Namespaces dieses Nodes" % donor[:8])
+            raise ProvisionError("The schema of %s does not match the namespaces of this node" % donor[:8])
         src = self._load_json(self._cache_path(donor), {})
         cache = self._load_json(self._cache_path(dest), {})
         added = 0
@@ -999,7 +999,7 @@ class ProvisionBackend:
                 cache[nid] = {"hash": 0, "ns": hit["ns"], "adopted": donor}
                 added += 1
         self._write_json(self._cache_path(dest), cache)
-        self._log("Schema von %s übernommen (%d Namespaces), nicht vom Node bestätigt" % (donor[:8], added))
+        self._log("Schema of %s taken over (%d namespaces), not confirmed by the node" % (donor[:8], added))
         return {"namespaces": added, "donor": donor}
 
     def cache_info(self, dest, node_hash=None):
@@ -1124,50 +1124,50 @@ class ProvisionBackend:
             try:
                 v = int(value) if t == "int" else float(value)
             except (TypeError, ValueError):
-                raise ProvisionError("'%s': Zahl erwartet" % name)
+                raise ProvisionError("'%s': number expected" % name)
             lo, hi = (f.get("min_i"), f.get("max_i")) if t == "int" else (f.get("min_f"), f.get("max_f"))
             if (lo is not None and v < lo) or (hi is not None and v > hi):
-                raise ProvisionError("'%s': %s liegt außerhalb des Bereichs %s … %s" % (name, v, lo, hi))
+                raise ProvisionError("'%s': %s is outside the range %s … %s" % (name, v, lo, hi))
         elif t == "enum":
             try:
                 v = int(value)
             except (TypeError, ValueError):
-                raise ProvisionError("'%s': ungültige Auswahl" % name)
+                raise ProvisionError("'%s': invalid choice" % name)
             if f.get("enum_values") is not None and v not in f["enum_values"]:
-                raise ProvisionError("'%s': Auswahl %s ist nicht erlaubt" % (name, v))
+                raise ProvisionError("'%s': choice %s is not allowed" % (name, v))
         elif t == "string":
             if f.get("max_len") and len(str(value or "").encode("utf-8")) > f["max_len"]:
-                raise ProvisionError("'%s': Text länger als %d Byte" % (name, f["max_len"]))
+                raise ProvisionError("'%s': text longer than %d bytes" % (name, f["max_len"]))
         elif t == "byteslist":
             items = [str(x) for x in (value or [])]
             if f.get("max_count") is not None and len(items) > f["max_count"]:
-                raise ProvisionError("'%s': höchstens %d Einträge erlaubt, übergeben %d" % (name, f["max_count"], len(items)))
+                raise ProvisionError("'%s': at most %d entries allowed, got %d" % (name, f["max_count"], len(items)))
             size = f.get("element_size")
             for it in items:
                 if not re.fullmatch(r"[0-9a-fA-F]+", it) or len(it) % 2:
-                    raise ProvisionError("'%s': '%s' ist kein Hex-Wert" % (name, it))
+                    raise ProvisionError("'%s': '%s' is not a hex value" % (name, it))
                 if size and len(it) != int(size) * 2:
-                    raise ProvisionError("'%s': '%s' hat %d statt %d Hex-Zeichen" % (name, it, len(it), int(size) * 2))
+                    raise ProvisionError("'%s': '%s' has %d instead of %d hex characters" % (name, it, len(it), int(size) * 2))
             if len({i.lower() for i in items}) != len(items):
-                raise ProvisionError("'%s': doppelte Einträge" % name)
+                raise ProvisionError("'%s': duplicate entries" % name)
 
     def set_state(self, dest, identity, changes):
         """changes: {nsId: {fieldId: value}}; the types come from the node's schema."""
         dest = self._check(dest)
         if not isinstance(changes, dict) or not changes:
-            raise ProvisionError("Keine Änderungen übergeben")
+            raise ProvisionError("No changes given")
         types = self._types(dest, identity)
         wire = {}
         for ns, fields in changes.items():
             if not isinstance(fields, dict):
-                raise ProvisionError("Ungültige Änderungen")
+                raise ProvisionError("Invalid changes")
             wf = {}
             for fid, value in fields.items():
                 f = types.get((int(ns), int(fid)))
                 if f is None:
-                    raise ProvisionError("Feld %s/%s ist im Schema unbekannt" % (ns, fid))
+                    raise ProvisionError("Field %s/%s is not in the schema" % (ns, fid))
                 if "read_only" in f["flags"]:
-                    raise ProvisionError("Feld '%s' ist schreibgeschützt" % f["name"])
+                    raise ProvisionError("Field '%s' is read only" % f["name"])
                 self._validate(f, value)
                 wf[int(fid)] = to_wire(f["type_id"], value)
             wire[int(ns)] = wf
@@ -1185,7 +1185,7 @@ class ProvisionBackend:
         if known is None and not int(body.get(SK_APPLIED, 0) or 0) and errors and all(
                 e["ns"] == GK_STATE and e["code"] == 3 for e in errors):
             # The node read the envelope {3: {...}} as namespace 3: it expects the flat format
-            self._log("SetState: Node %s erwartet das flache Format, sende erneut" % dest)
+            self._log("SetState: node %s expects the flat format, sending again" % dest)
             self._flat[dest] = True
             body, errors = send(True)
         return {"applied": int(body.get(SK_APPLIED, 0) or 0), "draft_reboot": bool(body.get(SK_DRAFT_REBOOT)), "field_errors": errors}
@@ -1234,7 +1234,7 @@ class ProvisionBackend:
                 cl = locks.get(key)
                 if cl is not None and cl.locked():
                     continue
-                self._log("Link zu %s nach %s s Leerlauf abgebaut" % (key[0], IDLE_TIMEOUT))
+                self._log("Link to %s closed after %s s idle" % (key[0], IDLE_TIMEOUT))
                 self._drop_link(*key)
 
     def disconnect(self, dest, identity=None):
@@ -1243,10 +1243,10 @@ class ProvisionBackend:
         with self._lock:
             keys = [k for k in self._links if k[0] == dest and (not identity or k[1] == identity)]
         for key in keys:
-            self._log("Link zu %s auf Wunsch getrennt (Identity %s)" % (key[0], key[1] or "-"))
+            self._log("Link to %s disconnected on request (identity %s)" % (key[0], key[1] or "-"))
             self._drop_link(*key)
         if not keys:
-            self._log("Trennen: kein offener Link zu %s" % dest)
+            self._log("Disconnect: no open link to %s" % dest)
         return {"closed": len(keys)}
 
     def flush(self):
